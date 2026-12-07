@@ -1,0 +1,12 @@
+資料（Release 中的 tw_signals.bin、tw_signals.json、tw_signals.geojson）
+
+  © OpenStreetMap contributors
+  https://www.openstreetmap.org/copyright
+
+  本資料由 OpenStreetMap 資料產生，屬於衍生資料庫，以 Open Database License (ODbL) 1.0 授權：
+  https://opendatacommons.org/licenses/odbl/1-0/
+  散佈或公開使用時，必須標示「© OpenStreetMap contributors」，並以 ODbL 提供衍生的資料庫。
+
+產生工具（build_tw_signals.py、.github/workflows/）
+
+  與 opview 同一位作者，授權條款同 opview。

@@ -1,0 +1,77 @@
+# opview 紅綠燈號誌資料：每月自動產生 tw_signals.bin 並發佈成 Release（2026-12-07）
+#
+# 流程：下載 Geofabrik 台灣圖資 → build_tw_signals.py → 發佈 Release（tw_signals.bin＋tw_signals.json）
+# opview App 讀固定網址 https://github.com/<這個 repo>/releases/latest/download/tw_signals.json 判斷要不要更新
+# 也可以在 Actions 頁面按「Run workflow」手動產生
+name: build tw_signals
+
+on:
+  schedule:
+    - cron: '17 19 2 * *'   # 每月 2 日 19:17 UTC（台灣 3 日 03:17）
+  workflow_dispatch:
+    inputs:
+      no_junctions:
+        description: '只輸出號誌（不含沒有號誌標記的路口）'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write   # 發佈 Release
+
+concurrency:
+  group: build-tw-signals
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 安裝套件
+        run: pip install osmium requests
+
+      - name: 產生 tw_signals.bin
+        run: |
+          python build_tw_signals.py --out out ${{ inputs.no_junctions && '--no-junctions' || '' }}
+          ls -la out
+          cat out/tw_signals.json
+
+      - name: 檢查（筆數太少就不發佈，避免下載失敗產生的空資料蓋掉好的）
+        run: |
+          python - <<'PY'
+          import json, sys
+          m = json.load(open('out/tw_signals.json', encoding='utf-8'))
+          if m['signals'] < 1000:
+            sys.exit(f"號誌只有 {m['signals']} 個，不正常，不發佈")
+          print('OK', m['signals'], m['junctions'])
+          PY
+
+      - name: 發佈 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          OSM_DATE=$(python -c "import json;print(json.load(open('out/tw_signals.json'))['osm_date'][:10])")
+          TAG="osm-${OSM_DATE//-/}-$(date -u +%H%M)"
+          SIG=$(python -c "import json;m=json.load(open('out/tw_signals.json'));print(m['signals']+m['crossings'])")
+          JCT=$(python -c "import json;print(json.load(open('out/tw_signals.json'))['junctions'])")
+          cat > notes.md <<NOTES
+          OSM 資料日期：${OSM_DATE}（Geofabrik taiwan-latest）
+          號誌 ${SIG} 個、沒有號誌標記的路口 ${JCT} 個
+
+          資料 © OpenStreetMap contributors，以 ODbL 1.0 授權（https://www.openstreetmap.org/copyright）。
+          NOTES
+          gh release create "$TAG" out/tw_signals.bin out/tw_signals.json out/tw_signals.geojson \
+            --title "號誌資料 ${OSM_DATE}" --notes-file notes.md --latest
+
+      - name: 只保留最近 12 個 Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 100 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[12:] | .[].tagName' |
+            while read -r t; do gh release delete "$t" --yes --cleanup-tag; done
