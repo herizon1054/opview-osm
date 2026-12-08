@@ -9,13 +9,14 @@ opview「紅綠燈偵測」用的台灣號誌與路口資料（`tw_signals.bin`�
 | `tw_signals.bin` | opview 讀的二進位檔（格式見 `build_tw_signals.py` 的 `write_bin`） |
 | `tw_signals.json` | 更新資訊：OSM 日期、筆數、大小、SHA-256。App 先讀這個，判斷要不要下載 |
 | `tw_signals.geojson` | 人工檢查用，可以丟進 geojson.io 或 QGIS 看分布 |
+| `tw_roads.bin.gz` | 2026-12-08 起：道路線形＋道路上的號誌＋路口中心（opview「OSM 號誌 → 動態實驗模式」用；格式見 `build_tw_roads.py` 開頭說明）。資訊寫在 `tw_signals.json` 的 `roads` 欄位 |
 
 App 讀的是固定網址 `https://github.com/<帳號>/<repo>/releases/latest/download/tw_signals.json`。
 
 ## 第一次設定
 
 1. 在 GitHub 建一個 **公開** repo，例如 `opview-osm`，把這個資料夾的內容推上去。私有 repo 的 Release App 下載不到。
-2. 到 repo 的 Actions 頁面，選「build tw_signals」→「Run workflow」，手動跑第一次（約 5–10 分鐘）。跑完 Releases 就會有第一版。
+2. 到 repo 的 Actions 頁面，選「build tw_signals」→「Run workflow」，手動跑第一次（約 15–40 分鐘，道路資料比較久）。跑完 Releases 就會有第一版。
 3. 之後每月 3 日（台灣時間）凌晨自動產生。
 4. 在 opview 的「顯示設定 → 紅綠燈偵測 → 號誌資料」填入 `帳號/repo`。預設是 `herizon1054/opview-osm`，帳號或名稱不同時要改。
 
@@ -27,9 +28,9 @@ App 讀的是固定網址 `https://github.com/<帳號>/<repo>/releases/latest/do
 
 ## 更新產生工具
 
-`build_tw_signals.py` 跟 opview 專案的 `tools/osm_signals/build_tw_signals.py` 是同一份。opview 那邊改了，就複製過來。
+`build_tw_signals.py`、`build_tw_roads.py` 跟 opview 專案的 `tools/osm_signals/` 是同一份。opview 那邊改了，就複製過來。
 
 ## 授權
 
-- **資料**：`tw_signals.bin` / `.json` / `.geojson` 由 OpenStreetMap 資料產生，屬於衍生資料庫，以 [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/) 授權。© OpenStreetMap contributors，見 https://www.openstreetmap.org/copyright 。
+- **資料**：`tw_signals.bin` / `.json` / `.geojson` / `tw_roads.bin.gz` 由 OpenStreetMap 資料產生，屬於衍生資料庫，以 [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/) 授權。© OpenStreetMap contributors，見 https://www.openstreetmap.org/copyright 。
 - **產生工具**：`build_tw_signals.py` 和 workflow 與 opview 同一位作者，授權同 opview。

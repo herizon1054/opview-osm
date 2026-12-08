@@ -322,8 +322,8 @@ def pbf_time(pbf: str) -> int:
   return int(os.path.getmtime(pbf))
 
 
-def write_manifest(path: str, bin_path: str, rows, osm_unix: int, built_unix: int) -> dict:
-  """tw_signals.json：opview 自動更新用（App 端 lib/services/tl/osm_update.dart 驗證這些欄位）"""
+def write_manifest(path: str, bin_path: str, rows, osm_unix: int, built_unix: int, roads: dict | None = None) -> dict:
+  """tw_signals.json：opview 自動更新用（App 端 lib/services/osm/osm_update.dart 驗證這些欄位）"""
   data = open(bin_path, 'rb').read()
   iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
   m = {
@@ -339,6 +339,8 @@ def write_manifest(path: str, bin_path: str, rows, osm_unix: int, built_unix: in
     'source': PBF_URL,
     'license': 'ODbL 1.0 — © OpenStreetMap contributors (https://www.openstreetmap.org/copyright)',
   }
+  if roads is not None:
+    m['roads'] = roads   # 2026-12-08：tw_roads.bin.gz（build_tw_roads.py；opview OSM 號誌 → 動態實驗模式）
   with open(path, 'w', encoding='utf-8') as f:
     json.dump(m, f, ensure_ascii=False, indent=2)
   return m
@@ -364,6 +366,7 @@ def main(argv=None) -> int:
   ap.add_argument('--out', default='out', help='輸出資料夾（預設 .\\out）')
   ap.add_argument('--force', action='store_true', help='強制重新下載 pbf')
   ap.add_argument('--no-junctions', action='store_true', help='只輸出號誌，不輸出沒有號誌標記的路口')
+  ap.add_argument('--no-roads', action='store_true', help='不產生道路資料 tw_roads.bin.gz（動態實驗模式用）')
   a = ap.parse_args(argv)
 
   os.makedirs(a.out, exist_ok=True)
@@ -384,7 +387,11 @@ def main(argv=None) -> int:
   write_bin(path, rows, osm_unix)
   back, built_unix, _ = read_bin(path)
   assert len(back) == len(rows)
-  write_manifest(os.path.join(a.out, 'tw_signals.json'), path, rows, osm_unix, built_unix)
+  roads = None
+  if not a.no_roads:
+    from build_tw_roads import build_roads
+    roads = build_roads(pbf, a.out, osm_unix)
+  write_manifest(os.path.join(a.out, 'tw_signals.json'), path, rows, osm_unix, built_unix, roads)
   write_preview(os.path.join(a.out, 'tw_signals'), back)
 
   n_sig = sum(1 for r in rows if r[2] == 0)
@@ -395,6 +402,9 @@ def main(argv=None) -> int:
   log(f'  {path}（{os.path.getsize(path) / 1024:.0f} KB）、tw_signals.json（GitHub 自動更新用）')
   log('  複製到 opview 專案的 assets/osm/tw_signals.bin 後重新編譯 APK；')
   log('  或放到手機 Android/data/org.dragonpilot.opview/files/tw_signals.bin（不用重新編譯，App 優先讀這個）')
+  if roads is not None:
+    log('  道路資料 tw_roads.bin.gz（動態實驗模式用）同樣放到 Android/data/org.dragonpilot.opview/files/，'
+        '或 assets/osm/tw_roads.bin.gz')
   return 0
 
 

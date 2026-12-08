@@ -1,6 +1,8 @@
 # opview 紅綠燈號誌資料：每月自動產生 tw_signals.bin 並發佈成 Release（2026-12-07）
+# 2026-12-08：同時產生道路資料 tw_roads.bin.gz（道路線形＋道路上的號誌＋路口中心，動態實驗模式用）
 #
-# 流程：下載 Geofabrik 台灣圖資 → build_tw_signals.py → 發佈 Release（tw_signals.bin＋tw_signals.json）
+# 流程：下載 Geofabrik 台灣圖資 → build_tw_signals.py（內含 build_tw_roads.py）
+#       → 發佈 Release（tw_signals.bin＋tw_roads.bin.gz＋tw_signals.json）
 # opview App 讀固定網址 https://github.com/<這個 repo>/releases/latest/download/tw_signals.json 判斷要不要更新
 # 也可以在 Actions 頁面按「Run workflow」手動產生
 name: build tw_signals
@@ -14,6 +16,10 @@ on:
         description: '只輸出號誌（不含沒有號誌標記的路口）'
         type: boolean
         default: false
+      no_roads:
+        description: '不產生道路資料 tw_roads.bin.gz'
+        type: boolean
+        default: false
 
 permissions:
   contents: write   # 發佈 Release
@@ -25,7 +31,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
 
@@ -38,7 +44,7 @@ jobs:
 
       - name: 產生 tw_signals.bin
         run: |
-          python build_tw_signals.py --out out ${{ inputs.no_junctions && '--no-junctions' || '' }}
+          python build_tw_signals.py --out out ${{ inputs.no_junctions && '--no-junctions' || '' }} ${{ inputs.no_roads && '--no-roads' || '' }}
           ls -la out
           cat out/tw_signals.json
 
@@ -49,7 +55,10 @@ jobs:
           m = json.load(open('out/tw_signals.json', encoding='utf-8'))
           if m['signals'] < 1000:
             sys.exit(f"號誌只有 {m['signals']} 個，不正常，不發佈")
-          print('OK', m['signals'], m['junctions'])
+          r = m.get('roads')
+          if r is not None and (r['ways'] < 100000 or r['signals'] < 1000 or r['centers'] < 10000):
+            sys.exit(f"道路資料不正常（{r}），不發佈")
+          print('OK', m['signals'], m['junctions'], r and (r['ways'], r['signals'], r['centers']))
           PY
 
       - name: 發佈 Release
@@ -60,13 +69,17 @@ jobs:
           TAG="osm-${OSM_DATE//-/}-$(date -u +%H%M)"
           SIG=$(python -c "import json;m=json.load(open('out/tw_signals.json'));print(m['signals']+m['crossings'])")
           JCT=$(python -c "import json;print(json.load(open('out/tw_signals.json'))['junctions'])")
+          ROADS=$(python -c "import json;r=json.load(open('out/tw_signals.json')).get('roads');print(f\"道路 {r['ways']} 條、道路上的號誌點 {r['signals']}、路口中心 {r['centers']} 個（有號誌 {r['signal_centers']}）\" if r else '（本次沒有道路資料）')")
           cat > notes.md <<NOTES
           OSM 資料日期：${OSM_DATE}（Geofabrik taiwan-latest）
           號誌 ${SIG} 個、沒有號誌標記的路口 ${JCT} 個
+          ${ROADS}
 
           資料 © OpenStreetMap contributors，以 ODbL 1.0 授權（https://www.openstreetmap.org/copyright）。
           NOTES
-          gh release create "$TAG" out/tw_signals.bin out/tw_signals.json out/tw_signals.geojson \
+          FILES="out/tw_signals.bin out/tw_signals.json out/tw_signals.geojson"
+          [ -f out/tw_roads.bin.gz ] && FILES="$FILES out/tw_roads.bin.gz"
+          gh release create "$TAG" $FILES \
             --title "號誌資料 ${OSM_DATE}" --notes-file notes.md --latest
 
       - name: 只保留最近 12 個 Release
