@@ -42,6 +42,14 @@ jobs:
       - name: 安裝套件
         run: pip install osmium requests
 
+      # 2026-12-08：runner 沒有 IPv6 路由，連 Geofabrik 走 IPv6 會「Network is unreachable」→ curl -4 強制 IPv4、失敗重試
+      - name: 下載台灣圖資（Geofabrik）
+        run: |
+          mkdir -p out
+          curl -4 -fL --retry 5 --retry-delay 30 --retry-all-errors --connect-timeout 30 \
+            -o out/taiwan-latest.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
+          ls -la out/taiwan-latest.osm.pbf
+
       - name: 產生 tw_signals.bin
         run: |
           python build_tw_signals.py --out out ${{ inputs.no_junctions && '--no-junctions' || '' }} ${{ inputs.no_roads && '--no-roads' || '' }}

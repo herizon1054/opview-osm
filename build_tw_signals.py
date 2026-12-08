@@ -73,6 +73,14 @@ def log(*a):
   print(*a, flush=True)
 
 
+def _force_ipv4() -> None:
+  """只用 IPv4 連線（2026-12-08：GitHub Actions 的 runner 沒有 IPv6 路由，
+  連 download.geofabrik.de 走到 IPv6 位址會 [Errno 101] Network is unreachable）"""
+  import socket
+  import urllib3.util.connection as uc
+  uc.allowed_gai_family = lambda: socket.AF_INET
+
+
 def download(path: str, force: bool) -> None:
   if os.path.exists(path) and not force:
     age = (time.time() - os.path.getmtime(path)) / 86400
@@ -80,23 +88,41 @@ def download(path: str, force: bool) -> None:
       log(f'沿用已下載的 {path}（{age:.1f} 天前）')
       return
   import requests
-  log(f'下載 {PBF_URL}')
+  _force_ipv4()
+  url = os.environ.get('OSM_PBF_URL') or PBF_URL
   tmp = path + '.part'
-  with requests.get(PBF_URL, stream=True, timeout=60) as r:
-    r.raise_for_status()
-    total = int(r.headers.get('content-length', 0))
-    done = 0
-    last = 0.
-    with open(tmp, 'wb') as f:
-      for chunk in r.iter_content(1 << 20):
-        f.write(chunk)
-        done += len(chunk)
-        if time.time() - last > 1:
-          last = time.time()
-          pct = f'{done / total * 100:5.1f}%' if total else ''
-          print(f'\r  {done / 1e6:7.1f} MB {pct}', end='', flush=True)
-  print()
-  os.replace(tmp, path)
+  err = None
+  for attempt in range(1, 5):                      # 最多 4 次，間隔 30 / 60 / 120 秒
+    log(f'下載 {url}（第 {attempt} 次，只用 IPv4）')
+    try:
+      with requests.get(url, stream=True, timeout=60) as r:
+        r.raise_for_status()
+        total = int(r.headers.get('content-length', 0))
+        done = 0
+        last = 0.
+        with open(tmp, 'wb') as f:
+          for chunk in r.iter_content(1 << 20):
+            f.write(chunk)
+            done += len(chunk)
+            if time.time() - last > 1:
+              last = time.time()
+              pct = f'{done / total * 100:5.1f}%' if total else ''
+              print(f'\r  {done / 1e6:7.1f} MB {pct}', end='', flush=True)
+      print()
+      if total and done != total:
+        raise IOError(f'下載不完整（{done} / {total} bytes）')
+      os.replace(tmp, path)
+      return
+    except Exception as e:  # noqa: BLE001
+      err = e
+      print()
+      log(f'  失敗：{e}')
+      if attempt < 4:
+        time.sleep(30 * 2 ** (attempt - 1))
+  if os.path.exists(path):
+    log(f'下載失敗，改用舊的 {path}（{(time.time() - os.path.getmtime(path)) / 86400:.1f} 天前）')
+    return
+  raise SystemExit(f'下載台灣圖資失敗：{err}')
 
 
 def signal_kind(tags) -> int | None:
