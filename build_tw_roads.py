@@ -11,6 +11,7 @@ living_street 以及各級 *_link。不收 service、track、人行道、自行�
   bit0-1 種類：0 沒有 / 1 路口號誌（highway=traffic_signals）/ 2 行人穿越號誌 / 3 沒有號誌標記的路口
   bit2   號誌只管順著這條路畫的方向（traffic_signals:direction=forward）
   bit3   號誌只管逆著這條路畫的方向（backward）
+  bit4   鐵路平交道（railway=level_crossing；2026-12-09，可同時有 bit0-1 的種類；舊版 App 忽略這個 bit）
 路口（種類 3）：兩條以上「不同的路」（路名 → 編號 → 等級）在這個點交會、而且有三個以上路臂。
 路口中心（centers）：所有路口節點（含有號誌的交會點）在 25 m 內合併成一個中心（雙向分隔道路的路口在 OSM 是 2–4 個節點），
   取平均位置。號誌點 / 路口點再對應到最近的中心（號誌 40 m 內、路口 25 m 內），存在 links；
@@ -62,6 +63,7 @@ CENTER_MERGE_M = 25.        # 這個距離內的路口節點合併成一個中�
 LINK_SIGNAL_M = 40.         # 號誌點對應到這個距離內最近的路口中心
 LINK_JUNCTION_M = 25.
 F_FWD, F_BWD = 4, 8
+F_RAIL = 16                 # 2026-12-09：鐵路平交道（railway=level_crossing）
 W_ONEWAY, W_ONEWAY_REV, W_BRIDGE, W_TUNNEL = 1, 2, 4, 8
 
 
@@ -117,6 +119,8 @@ def build_roads(pbf, out_dir, osm_unix):
 
     def node(self, n):
       k = signal_point_kind(n.tags)
+      if n.tags.get('railway') == 'level_crossing':
+        k |= F_RAIL
       if k:
         self.sig[n.id] = k
 
@@ -199,8 +203,8 @@ def build_roads(pbf, out_dir, osm_unix):
         k = hs.sig.get(r, 0)
         if r in junction:
           jpos[r] = (nd.location.lat, nd.location.lon)
-          if not k:
-            k = K_JUNCTION
+          if not k & 3:
+            k |= K_JUNCTION
         coords.append((nd.location.lat, nd.location.lon, k))
       if len(coords) < 2:
         return
@@ -274,9 +278,10 @@ def build_roads(pbf, out_dir, osm_unix):
     f.write(data)
   n_sig = sum(1 for p in pts if p[2] & 3 in (K_SIGNAL, K_CROSSING))
   n_jct = sum(1 for p in pts if p[2] & 3 == K_JUNCTION)
-  log(f'道路：{path}（{len(data) / 1e6:.1f} MB，解壓 {len(raw) / 1e6:.1f} MB）、道路上的號誌點 {n_sig}、路口點 {n_jct}')
+  n_rail = sum(1 for p in pts if p[2] & F_RAIL)
+  log(f'道路：{path}（{len(data) / 1e6:.1f} MB，解壓 {len(raw) / 1e6:.1f} MB）、道路上的號誌點 {n_sig}、路口點 {n_jct}、平交道 {n_rail}')
   return {'file': 'tw_roads.bin.gz', 'format': VERSION, 'ways': len(ways), 'points': len(pts), 'signals': n_sig,
-          'junctions': n_jct, 'centers': len(centers), 'signal_centers': sum(1 for c in centers if c[3] & 1), 'size': len(data), 'raw_size': len(raw), 'sha256': hashlib.sha256(data).hexdigest()}
+          'junctions': n_jct, 'level_crossings': n_rail, 'centers': len(centers), 'signal_centers': sum(1 for c in centers if c[3] & 1), 'size': len(data), 'raw_size': len(raw), 'sha256': hashlib.sha256(data).hexdigest()}
 
 
 def make_centers(jpos, arms_of, pts):

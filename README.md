@@ -9,7 +9,7 @@ opview「紅綠燈偵測」用的台灣號誌與路口資料（`tw_signals.bin`�
 | `tw_signals.bin` | opview 讀的二進位檔（格式見 `build_tw_signals.py` 的 `write_bin`） |
 | `tw_signals.json` | 更新資訊：OSM 日期、筆數、大小、SHA-256。App 先讀這個，判斷要不要下載 |
 | `tw_signals.geojson` | 人工檢查用，可以丟進 geojson.io 或 QGIS 看分布 |
-| `tw_roads.bin.gz` | 2026-12-08 起：道路線形＋道路上的號誌＋路口中心（opview「OSM 號誌 → 動態實驗模式」用；格式見 `build_tw_roads.py` 開頭說明）。資訊寫在 `tw_signals.json` 的 `roads` 欄位 |
+| `tw_roads.bin.gz` | 2026-12-08 起：道路線形＋道路上的號誌＋路口中心（opview「OSM 號誌 → 動態實驗模式」用；格式見 `build_tw_roads.py` 開頭說明）。資訊寫在 `tw_signals.json` 的 `roads` 欄位。2026-12-09 起道路點多了鐵路平交道（bit4，舊版 App 會忽略） |
 
 App 讀的是固定網址 `https://github.com/<帳號>/<repo>/releases/latest/download/tw_signals.json`。
 
