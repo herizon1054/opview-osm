@@ -1,0 +1,33 @@
+# DTM 試抓（2026-12-16）：確認 GitHub Actions 抓不抓得到內政部 20 m DTM（data.gov.tw 178729）、格式讀不讀得懂
+# 只檢查，不發佈任何東西。Actions 頁面選「DTM probe」→「Run workflow」手動跑。
+name: DTM probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      download:
+        description: '實際下載前幾個縣市檔（0 = 只看索引）'
+        default: '1'
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 安裝套件
+        run: pip install numpy pyproj
+      # runner 沒有 IPv6 路由（同 Geofabrik）：先用 curl -4 測連線，Python 那邊失敗時可以對照
+      - name: 連線測試（IPv4）
+        run: |
+          curl -4 -sS -o /dev/null -w 'opdadm.moi.gov.tw 索引：HTTP %{http_code}，%{size_download} bytes，%{time_total} 秒\n' \
+            --connect-timeout 30 --retry 3 --retry-all-errors \
+            'https://opdadm.moi.gov.tw/api/v1/no-auth/resource/api/dataset/B6219841-E247-4743-958D-77FB61067092/resource/D788C60B-33CB-4A84-A438-EC6E8B7060F1/download' || true
+      - name: 試抓
+        run: python dtm_probe.py --download "${{ inputs.download }}" --cache dtm_cache
