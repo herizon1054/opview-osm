@@ -184,30 +184,65 @@ def make_transformers():
   return out
 
 
-def download_all(cache: str, max_files: int = 0) -> list[str]:
-  os.makedirs(cache, exist_ok=True)
-  req = urllib.request.Request(DTM_INDEX_URL, headers={"User-Agent": "osm_mapd-dtm/1.0"})
-  text = urllib.request.urlopen(req, timeout=60).read().decode("utf-8-sig")
-  rows = list(csv.DictReader(io.StringIO(text)))
-  log(f"DTM 索引：{len(rows)} 筆")
+# 2026-12-16（opview-osm）：DTM 檔放在 www.tgos.tw，網址含中文 → 要先 percent-encode（否則 UnicodeEncodeError）。
+#   索引第 0 筆是 schema_hdr（欄位說明，不用下載）；最後一筆「不分幅_全台」與各縣市「分幅」重複 → 預設只抓分幅。
+#   單檔失敗（403 等）記下來繼續抓下一個，不讓整批中斷。
+UA = {"User-Agent": "opview-osm-dtm/1.0"}
+
+
+def quote_url(url: str) -> str:
+  from urllib.parse import quote, urlsplit, urlunsplit
+  u = urlsplit(url)
+  return urlunsplit((u.scheme, u.netloc, quote(u.path, safe="/%"), quote(u.query, safe="=&%"), u.fragment))
+
+
+def dtm_index() -> list[dict]:
+  text = urllib.request.urlopen(urllib.request.Request(DTM_INDEX_URL, headers=UA), timeout=60).read().decode("utf-8-sig")
+  return list(csv.DictReader(io.StringIO(text)))
+
+
+def pick_rows(rows: list[dict], whole: bool = False) -> list[dict]:
+  """預設：各縣市「分幅」檔；whole=True：只抓「不分幅」全台單檔。schema_hdr 一律不抓"""
   out = []
   for r in rows:
-    if max_files and len(out) >= max_files:
-      break
-    url = (r.get("連結網址") or "").strip()
     name = (r.get("圖資名稱") or "").strip()
-    if not url:
+    if not (r.get("連結網址") or "").strip() or "schema" in name.lower():
       continue
+    if ("不分幅" in name) == whole:
+      out.append(r)
+  return out
+
+
+def download_all(cache: str, max_files: int = 0, whole: bool = False) -> list[str]:
+  os.makedirs(cache, exist_ok=True)
+  rows = dtm_index()
+  todo = pick_rows(rows, whole)
+  log(f"DTM 索引：{len(rows)} 筆，要抓 {len(todo)} 個（{'不分幅全台' if whole else '各縣市分幅'}）")
+  out, failed = [], []
+  for r in todo:
+    if max_files and len(out) + len(failed) >= max_files:
+      break
+    name = r["圖資名稱"].strip()
+    url = quote_url(r["連結網址"].strip())
     path = os.path.join(cache, re.sub(r"[^\w.\-]", "_", name) + ".zip")
     if not os.path.exists(path):
       log(f"下載 {name}")
-      req = urllib.request.Request(url, headers={"User-Agent": "osm_mapd-dtm/1.0"})
-      with urllib.request.urlopen(req, timeout=600) as resp, open(path + ".tmp", "wb") as f:
-        while chunk := resp.read(1 << 20):
-          f.write(chunk)
-      os.replace(path + ".tmp", path)
+      try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=900) as resp, \
+            open(path + ".tmp", "wb") as f:
+          while chunk := resp.read(1 << 20):
+            f.write(chunk)
+        os.replace(path + ".tmp", path)
+      except Exception as e:  # noqa: BLE001
+        log(f"  ::warning::{name} 下載失敗：{type(e).__name__}: {e}")
+        if os.path.exists(path + ".tmp"):
+          os.remove(path + ".tmp")
+        failed.append(name)
+        continue
     log(f"  {name}：{os.path.getsize(path) / 1e6:.1f} MB")
     out.append(path)
+  if failed:
+    log(f"下載失敗 {len(failed)} 個：{'、'.join(failed)}")
   return out
 
 
@@ -220,12 +255,13 @@ def main(argv=None) -> int:
   ap.add_argument("--out", default=None, help="預設與 --roads 同目錄的 tw_roads_ground.bin.gz")
   ap.add_argument("--summary", default=None, help="統計 JSON 輸出路徑（workflow 用）")
   ap.add_argument("--max-files", type=int, default=0, help="只下載前 N 個縣市檔（試抓用，0 = 全部）")
+  ap.add_argument("--whole", action="store_true", help="改抓「不分幅」全台單檔（不抓各縣市）")
   a = ap.parse_args(argv)
 
   lat, lon, sha4 = read_points(a.roads)
   ground = np.full(len(lat), NO_GROUND, dtype=np.int16)
   if a.download:
-    paths = download_all(a.cache, a.max_files)
+    paths = download_all(a.cache, a.max_files, a.whole)
   elif a.dtm_dir:
     paths = sorted(os.path.join(a.dtm_dir, f) for f in os.listdir(a.dtm_dir))
   else:

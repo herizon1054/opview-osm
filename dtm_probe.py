@@ -6,7 +6,7 @@
   2. 對每個網址送 HEAD 取檔案大小（取不到就顯示 ?）
   3. 實際下載前 N 個（--download，預設 1），列出 zip 內容、每個檔前 300 bytes
   4. 用 build_tw_ground.read_grid 試讀：格點數、E / N / H 範圍、推測 TM2 分帶；讀不懂就明講
-結束碼：索引抓不到 = 2；下載的檔一個都讀不懂 = 3；其餘 0
+結束碼：索引抓不到 = 2；下載的檔一個都讀不懂 = 3；一個都下載不到 = 4；其餘 0
 """
 from __future__ import annotations
 
@@ -19,14 +19,12 @@ import urllib.request
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from build_tw_ground import DTM_INDEX_URL, ZONE119, download_all, read_grid  # noqa: E402
-
-UA = {"User-Agent": "opview-osm-dtm-probe/1.0"}
+from build_tw_ground import DTM_INDEX_URL, UA, ZONE119, download_all, quote_url, read_grid  # noqa: E402
 
 
 def head_size(url: str) -> str:
   try:
-    req = urllib.request.Request(url, headers=UA, method="HEAD")
+    req = urllib.request.Request(quote_url(url), headers=UA, method="HEAD")
     with urllib.request.urlopen(req, timeout=60) as r:
       n = r.headers.get("Content-Length")
       return f"{int(n) / 1e6:.1f} MB" if n else "?"
@@ -57,6 +55,9 @@ def main() -> int:
   if a.download <= 0:
     return 0
   paths = download_all(a.cache, a.download)
+  if not paths:
+    print("::error::DTM 檔一個都下載不到（看上面每個檔的錯誤）")
+    return 4
   readable = 0
   for p in paths:
     print(f"\n== {os.path.basename(p)}（{os.path.getsize(p) / 1e6:.1f} MB）")
