@@ -1,0 +1,100 @@
+# opview 測速照相資料（2026-12-16）：每天自動產生 tw_cameras.json.gz，放在固定的 Release「cameras」
+#
+# 來源：警政署測速執法設置點（政府資料開放平臺 7320，透過 data.gov.tw API 自動取最新 CSV）＋ OSM highway=speed_camera
+# App 讀固定網址：https://github.com/<這個 repo>/releases/download/cameras/tw_cameras_summary.json
+#   （比對 sha256 決定要不要下載 tw_cameras.json.gz）
+# 「cameras」這個 Release 不設成 latest，不影響號誌資料的 releases/latest/download/tw_signals.json
+# 手動：Actions →「build tw_cameras」→ Run workflow；勾 probe 只檢查來源、不發佈
+name: build tw_cameras
+
+on:
+  schedule:
+    - cron: '41 20 * * *'   # 每天 20:41 UTC（台灣 04:41）
+  workflow_dispatch:
+    inputs:
+      probe:
+        description: '只檢查來源（API、CSV、解析筆數），不發佈'
+        type: boolean
+        default: false
+      force:
+        description: '資料沒變也重新發佈'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-tw-cameras
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TAG: cameras
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # 純 Python 標準函式庫，不用裝套件
+      - name: 連線測試（IPv4）
+        run: |
+          curl -4 -sS -o /dev/null -w 'data.gov.tw 7320 API：HTTP %{http_code}，%{size_download} bytes\n' \
+            --connect-timeout 30 --retry 3 --retry-all-errors https://data.gov.tw/api/v2/rest/dataset/7320 || true
+
+      - name: 試抓（probe）
+        if: ${{ inputs.probe }}
+        run: python build_tw_cameras.py --out out --probe
+
+      - name: 產生 tw_cameras.json.gz
+        if: ${{ !inputs.probe }}
+        run: |
+          python build_tw_cameras.py --out out
+          ls -la out
+          cat out/tw_cameras_summary.json
+
+      - name: 資料有沒有變
+        id: diff
+        if: ${{ !inputs.probe }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NEW=$(python -c "import json;print(json.load(open('out/tw_cameras_summary.json'))['content_sha256'])")
+          OLD=$(gh release download "$TAG" -p tw_cameras_summary.json -O - 2>/dev/null | python -c "import json,sys;print(json.load(sys.stdin).get('content_sha256',''))" 2>/dev/null || true)
+          echo "舊 $OLD"; echo "新 $NEW"
+          if [ "$NEW" = "$OLD" ] && [ "${{ inputs.force }}" != "true" ]; then
+            echo "資料沒變，不發佈"; echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 發佈到 Release「cameras」
+        if: ${{ !inputs.probe && steps.diff.outputs.changed == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          S=out/tw_cameras_summary.json
+          N=$(python -c "import json;s=json.load(open('$S'));print(f\"共 {s['cameras']} 筆（警政署 {s['npa_kept']} 個點位、OSM 補 {s['osm']} 個；座標錯誤不收 {s['npa_dropped']}）\")")
+          D=$(python -c "import json;s=json.load(open('$S'));print(f\"區間 {s['section']}、雙向/未知方向 {s['bidir']}（只寫地名 {s['dest_text']}）、兼闖紅燈 {s['redlight']}、國道/快速道路 {s['freeway']}\")")
+          cat > notes.md <<NOTES
+          測速照相資料，每天自動更新（最後產生：$(date -u +%Y-%m-%dT%H:%MZ)）
+          ${N}
+          ${D}
+
+          來源：內政部警政署「測速執法設置點」（政府資料開放平臺 7320），依政府資料開放授權條款使用；
+          OpenStreetMap highway=speed_camera，© OpenStreetMap contributors，ODbL 1.0。
+          npa_dropped.csv：座標明顯錯誤、沒有收錄的警政署點位。
+          NOTES
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "測速照相資料（每日更新）" --notes-file notes.md --latest=false
+          else
+            gh release edit "$TAG" --notes-file notes.md
+          fi
+          # summary 最後上傳：App 看到新 summary 時，json.gz 已經是新的
+          gh release upload "$TAG" out/tw_cameras.json.gz out/tw_cameras.geojson out/npa_dropped.csv --clobber
+          gh release upload "$TAG" out/tw_cameras_summary.json --clobber

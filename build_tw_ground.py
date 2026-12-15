@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """（opview-osm 2026-12-16：取自 osm_mapd scripts/build_tw_ground.py，演算法與輸出格式不變；
-  只加 --summary（輸出統計 JSON 給 workflow 寫進 tw_signals.json）與 --max-files（試抓用）。）
+  只加 --summary（輸出統計 JSON 給 workflow 寫進 tw_signals.json）與 --max-files（試抓用）。
+  2026-12-16 v3：tgos.tw 擋 Actions → DTM 改從 Release dtm-2026 取（ASCII 檔名 dtm_<縣市>.zip，見 dtm_fetch_local.py），
+  索引改讀 repo 的 dtm_sources.csv；快取已有的檔不再下載，缺的才試 tgos。）
 
 tw_roads.bin.gz 每個道路點的「地面高程」：內政部地政司 20 m 網格數值地形模型（DTM，data.gov.tw 資料集 178729）
 
@@ -47,7 +49,30 @@ from build_tw_roads import HEADER, POINT, WAY  # noqa: E402
 DTM_INDEX_URL = ("https://opdadm.moi.gov.tw/api/v1/no-auth/resource/api/dataset/B6219841-E247-4743-958D-77FB61067092/"
                  "resource/D788C60B-33CB-4A84-A438-EC6E8B7060F1/download")
 NO_GROUND = -32768
-ZONE119 = ("澎湖", "金門", "連江", "馬祖")
+ZONE119 = ("澎湖", "金門", "連江", "馬祖", "penghu", "kinmen", "lienchiang", "matsu")
+# 2026-12-16：tgos.tw 擋 GitHub Actions（全部 403）→ 改由 Merlin 在台灣電腦下載後傳到 Release（tag dtm-2026）。
+# GitHub Release 檔名的中文會被換掉，所以一律用 ASCII 檔名（dtm_<縣市>.zip）；本機快取也用同一套名字。
+COUNTY_ASCII = {
+  "臺北市": "taipei", "台北市": "taipei", "新北市": "newtaipei", "基隆市": "keelung", "桃園市": "taoyuan",
+  "新竹市": "hsinchucity", "新竹縣": "hsinchu", "苗栗縣": "miaoli", "臺中市": "taichung", "台中市": "taichung",
+  "彰化縣": "changhua", "南投縣": "nantou", "雲林縣": "yunlin", "嘉義市": "chiayicity", "嘉義縣": "chiayi",
+  "臺南市": "tainan", "台南市": "tainan", "高雄市": "kaohsiung", "屏東縣": "pingtung", "宜蘭縣": "yilan",
+  "花蓮縣": "hualien", "臺東縣": "taitung", "台東縣": "taitung", "澎湖縣": "penghu", "金門縣": "kinmen",
+  "連江縣": "lienchiang",
+}
+SOURCES_CSV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dtm_sources.csv")
+
+
+def asset_name(name: str) -> str:
+  """索引的「圖資名稱」→ Release / 快取用的 ASCII 檔名"""
+  if "schema" in name.lower():
+    return "dtm_schema_hdr.zip"
+  if "不分幅" in name:
+    return "dtm_taiwan_all.zip"
+  for k, v in COUNTY_ASCII.items():
+    if k in name:
+      return f"dtm_{v}.zip"
+  return "dtm_" + hashlib.sha1(name.encode()).hexdigest()[:8] + ".zip"
 CELL = 20.0
 
 
@@ -196,8 +221,12 @@ def quote_url(url: str) -> str:
   return urlunsplit((u.scheme, u.netloc, quote(u.path, safe="/%"), quote(u.query, safe="=&%"), u.fragment))
 
 
-def dtm_index() -> list[dict]:
-  text = urllib.request.urlopen(urllib.request.Request(DTM_INDEX_URL, headers=UA), timeout=60).read().decode("utf-8-sig")
+def dtm_index(index_csv: str | None = None) -> list[dict]:
+  """index_csv：本機索引（repo 裡的 dtm_sources.csv）；沒給就線上抓 opdadm.moi.gov.tw"""
+  if index_csv:
+    text = open(index_csv, encoding="utf-8-sig").read()
+  else:
+    text = urllib.request.urlopen(urllib.request.Request(DTM_INDEX_URL, headers=UA), timeout=60).read().decode("utf-8-sig")
   return list(csv.DictReader(io.StringIO(text)))
 
 
@@ -213,9 +242,11 @@ def pick_rows(rows: list[dict], whole: bool = False) -> list[dict]:
   return out
 
 
-def download_all(cache: str, max_files: int = 0, whole: bool = False) -> list[str]:
+def download_all(cache: str, max_files: int = 0, whole: bool = False, index_csv: str | None = None,
+                 offline: bool = False) -> list[str]:
+  """快取（或從 Release 下載下來的）資料夾已經有的 dtm_<縣市>.zip 直接用，缺的才去 tgos.tw 抓"""
   os.makedirs(cache, exist_ok=True)
-  rows = dtm_index()
+  rows = dtm_index(index_csv)
   todo = pick_rows(rows, whole)
   log(f"DTM 索引：{len(rows)} 筆，要抓 {len(todo)} 個（{'不分幅全台' if whole else '各縣市分幅'}）")
   out, failed = [], []
@@ -224,7 +255,10 @@ def download_all(cache: str, max_files: int = 0, whole: bool = False) -> list[st
       break
     name = r["圖資名稱"].strip()
     url = quote_url(r["連結網址"].strip())
-    path = os.path.join(cache, re.sub(r"[^\w.\-]", "_", name) + ".zip")
+    path = os.path.join(cache, asset_name(name))
+    if not os.path.exists(path) and offline:
+      failed.append(name)
+      continue
     if not os.path.exists(path):
       log(f"下載 {name}")
       try:
@@ -241,8 +275,10 @@ def download_all(cache: str, max_files: int = 0, whole: bool = False) -> list[st
         continue
     log(f"  {name}：{os.path.getsize(path) / 1e6:.1f} MB")
     out.append(path)
-  if failed:
-    log(f"下載失敗 {len(failed)} 個：{'、'.join(failed)}")
+  if failed and offline:
+    log(f"::warning::Release / 快取缺 {len(failed)} 個（沒去 tgos 抓）：{'、'.join(failed)}")
+  elif failed:
+    log(f"下載失敗 {len(failed)} 個：{'、'.join(failed)}（缺的縣市道路點不會有地面高程）")
   return out
 
 
@@ -255,13 +291,16 @@ def main(argv=None) -> int:
   ap.add_argument("--out", default=None, help="預設與 --roads 同目錄的 tw_roads_ground.bin.gz")
   ap.add_argument("--summary", default=None, help="統計 JSON 輸出路徑（workflow 用）")
   ap.add_argument("--max-files", type=int, default=0, help="只下載前 N 個縣市檔（試抓用，0 = 全部）")
-  ap.add_argument("--whole", action="store_true", help="改抓「不分幅」全台單檔（不抓各縣市）")
+  ap.add_argument("--whole", action="store_true", help="改用「不分幅」全台單檔（不用各縣市）")
+  ap.add_argument("--index-csv", default=SOURCES_CSV if os.path.exists(SOURCES_CSV) else None,
+                  help="DTM 索引 CSV（預設 repo 的 dtm_sources.csv；給空字串 = 線上抓）")
+  ap.add_argument("--offline", action="store_true", help="只用 --cache 裡已有的檔，缺的不去 tgos.tw 抓")
   a = ap.parse_args(argv)
 
   lat, lon, sha4 = read_points(a.roads)
   ground = np.full(len(lat), NO_GROUND, dtype=np.int16)
   if a.download:
-    paths = download_all(a.cache, a.max_files, a.whole)
+    paths = download_all(a.cache, a.max_files, a.whole, a.index_csv or None, a.offline)
   elif a.dtm_dir:
     paths = sorted(os.path.join(a.dtm_dir, f) for f in os.listdir(a.dtm_dir))
   else:
@@ -280,7 +319,8 @@ def main(argv=None) -> int:
     with open(a.summary, "w", encoding="utf-8") as f:
       json.dump({"file": os.path.basename(out), "size": len(blob), "sha256": hashlib.sha256(blob).hexdigest(),
                  "points": int(len(lat)), "known": known, "ratio": round(known / max(1, len(lat)), 4),
-                 "roads_sha32": sha4.hex(), "dtm_files": len(paths), "source": "data.gov.tw 178729 (20 m DTM)"},
+                 "roads_sha32": sha4.hex(), "dtm_files": len(paths), "dtm_names": sorted(os.path.basename(p) for p in paths),
+                 "source": "data.gov.tw 178729 (20 m DTM)"},
                 f, ensure_ascii=False, indent=2)
   return 0 if known > 0 else 1
 

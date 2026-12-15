@@ -36,7 +36,16 @@ def main() -> int:
   ap = argparse.ArgumentParser()
   ap.add_argument("--download", type=int, default=1, help="實際下載前 N 個縣市檔")
   ap.add_argument("--cache", default="dtm_cache")
+  ap.add_argument("--local", default=None, help="不連 tgos：直接檢查這個資料夾裡的 dtm_*.zip（從 Release 下載的）")
   a = ap.parse_args()
+
+  if a.local:
+    paths = sorted(os.path.join(a.local, f) for f in os.listdir(a.local) if f.lower().endswith(".zip"))
+    print(f"本機檔 {len(paths)} 個：{[os.path.basename(p) for p in paths]}")
+    if not paths:
+      print("::error::資料夾裡沒有 zip（Release 還沒上傳？）")
+      return 4
+    return check_files(paths)
 
   print(f"索引：{DTM_INDEX_URL}", flush=True)
   try:
@@ -58,6 +67,10 @@ def main() -> int:
   if not paths:
     print("::error::DTM 檔一個都下載不到（看上面每個檔的錯誤）")
     return 4
+  return check_files(paths)
+
+
+def check_files(paths) -> int:
   readable = 0
   for p in paths:
     print(f"\n== {os.path.basename(p)}（{os.path.getsize(p) / 1e6:.1f} MB）")

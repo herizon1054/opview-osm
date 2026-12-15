@@ -22,6 +22,10 @@ on:
         description: '不產生道路資料 tw_roads.bin.gz'
         type: boolean
         default: false
+      dtm_tag:
+        description: 'DTM 所在的 Release tag'
+        type: string
+        default: 'dtm-2026'
       no_ground:
         description: '不產生地面高程 tw_roads_ground.bin.gz（DTM）'
         type: boolean
@@ -62,21 +66,34 @@ jobs:
           ls -la out
           cat out/tw_signals.json
 
-      # 2026-12-16：DTM 檔案大、年度更新 → 快取；第一次約下載全台各縣市 zip
-      - name: 快取 DTM（data.gov.tw 178729）
+      # 2026-12-16 v3：tgos.tw 擋 GitHub Actions（全部 403）→ DTM 改從 Release（預設 dtm-2026）取。
+      # Release 的檔由 dtm_fetch_local.py 在台灣電腦下載後上傳（ASCII 檔名 dtm_<縣市>.zip）；快取避免每月重抓
+      - name: 快取 DTM
         if: ${{ !inputs.no_roads && !inputs.no_ground }}
         uses: actions/cache@v4
         with:
           path: dtm_cache
-          key: tw-dtm-20m-v1
+          key: tw-dtm-20m-${{ inputs.dtm_tag || 'dtm-2026' }}-v3
 
+      - name: 從 Release 取 DTM
+        if: ${{ !inputs.no_roads && !inputs.no_ground }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DTM_TAG: ${{ inputs.dtm_tag || 'dtm-2026' }}
+        run: |
+          mkdir -p dtm_cache
+          gh release download "$DTM_TAG" -p 'dtm_*.zip' -D dtm_cache --skip-existing \
+            || echo "::warning::Release $DTM_TAG 取不到 DTM（還沒上傳？），改試 tgos.tw"
+          ls -la dtm_cache
       - name: 產生地面高程 tw_roads_ground.bin.gz
         if: ${{ !inputs.no_roads && !inputs.no_ground }}
         continue-on-error: true
         run: |
           [ -f out/tw_roads.bin.gz ] || { echo "沒有 tw_roads.bin.gz，跳過"; exit 0; }
           pip install numpy pyproj
-          python build_tw_ground.py --roads out/tw_roads.bin.gz --download --cache dtm_cache --summary out/ground_summary.json \
+          # 快取 / Release 有檔就只用這些（缺的不去 tgos，反正 403）；一個都沒有才試 tgos
+          OFFLINE=$(ls dtm_cache/dtm_*.zip >/dev/null 2>&1 && echo --offline || true)
+          python build_tw_ground.py --roads out/tw_roads.bin.gz --download $OFFLINE --cache dtm_cache --summary out/ground_summary.json \
             || { echo "::warning::DTM 地面高程建置失敗，這次發佈不含 tw_roads_ground.bin.gz（其餘正常）"; rm -f out/tw_roads_ground.bin.gz out/ground_summary.json; exit 0; }
           cat out/ground_summary.json
           python - <<'PY'
@@ -131,5 +148,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release list --limit 100 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[12:] | .[].tagName' |
+          # 只清號誌資料（osm-*），固定的 Release（cameras、dtm-*）不動
+          gh release list --limit 100 --json tagName,createdAt --jq '[.[] | select(.tagName | startswith("osm-"))] | sort_by(.createdAt) | reverse | .[12:] | .[].tagName' |
             while read -r t; do gh release delete "$t" --yes --cleanup-tag; done
