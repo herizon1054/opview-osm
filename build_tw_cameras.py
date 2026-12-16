@@ -122,11 +122,23 @@ def serious(r: dict) -> bool:
   return len(outl) >= 2 or any("鄉鎮" in f for f in outl)
 
 
+# 2026-12-16 v2（opview 用實際資料驗證時發現）：原本抓「所有帶 K / 公的數字」取前兩個，
+#   「台61線177至168.1公里(…20公噸以上…)」變成 |20 − 168.1| = 148.1 km；「8.5-13.7K」前一個沒單位抓不到 → 0。
+#   改成找第一個「里程 至 / - / ～ 里程」，兩端至少一端有 K / 公里；終點前可以有地名和路線（「至蘇澳鎮台9線108k」）
+_KM = r"(\d+(?:\.\d+)?)\s*([Kk]|公里)?(?:\s*\+\s*(\d+)\s*m?)?"
+_RANGE_RE = re.compile(_KM + r"[^\d]{0,3}?\s*(?:至|-|－|~|～|到)\s*(?:[^\d]{0,8}?(?:\d+線)?)?" + _KM)
+MAX_SECTION_M = 30000.0
+
+
 def section_len_m(address: str) -> float:
-  kms = re.findall(r"(\d+(?:\.\d+)?)\s*[Kk公](?:\s*\+\s*(\d+))?", address)
-  vals = [float(k) + (float(m) / 1000 if m else 0) for k, m in kms]
-  if len(vals) >= 2 and ("至" in address or "-" in address):
-    return round(abs(vals[1] - vals[0]) * 1000, 1)
+  for m in _RANGE_RE.finditer(address):
+    a1, u1, p1, a2, u2, p2 = m.groups()
+    if not (u1 or u2):
+      continue
+    v1 = float(a1) + (float(p1) / 1000 if p1 else 0)
+    v2 = float(a2) + (float(p2) / 1000 if p2 else 0)
+    d = round(abs(v2 - v1) * 1000, 1)
+    return d if 0 < d <= MAX_SECTION_M else 0.0
   return 0.0
 
 

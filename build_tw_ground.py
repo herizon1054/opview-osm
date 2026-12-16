@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """（opview-osm 2026-12-16：取自 osm_mapd scripts/build_tw_ground.py，演算法與輸出格式不變；
   只加 --summary（輸出統計 JSON 給 workflow 寫進 tw_signals.json）與 --max-files（試抓用）。
+  2026-12-16 v4（opview 那邊驗證 Release 時發現）：Actions 2026-12-15 那次建置在第二個檔就失敗（153 GiB 記憶體錯誤），
+    所以 osm-20261214-1856 沒有 tw_roads_ground.bin.gz。原因：內政部 zip 裡每一幅是 .grd（E N H 文字）＋ .hdr（圖幅說明），
+    .hdr 裡的圖號、日期等數字被當成 E N H，格網範圍變成幾萬公里。修正：
+    - 跳過 .hdr / .xml / .csv 等說明檔；E N H 檔只收 TWD97 TM2 合理範圍內的點，不合理的比例太高就整檔跳過
+    - 格網太大（> 25M 格）跳過並警告
+    - 圖幅換回經緯度要落在該縣市的範圍（澎湖、金門、連江用 119 分帶；其他在台灣本島），不在就跳過並警告
+      （Release dtm-2026 的 dtm_penghu.zip 裝的是中部山區的圖幅，不是澎湖：會全部跳過）
+    - 道路點的 TM2 坐標每個分帶只算一次（原本每一幅都重算 220 萬點，全台約 6000 幅會跑很久）
   2026-12-16 v3：tgos.tw 擋 Actions → DTM 改從 Release dtm-2026 取（ASCII 檔名 dtm_<縣市>.zip，見 dtm_fetch_local.py），
   索引改讀 repo 的 dtm_sources.csv；快取已有的檔不再下載，缺的才試 tgos。）
 
@@ -119,11 +127,22 @@ def _parse_xyz(text: str):
   a, b, h = vals[:, 0], vals[:, 1], vals[:, 2]
   if np.median(a) > 1_000_000:  # 第一欄是 N（TWD97 N 約 2.4e6～2.9e6，E 約 1.5e5～3.6e5）
     a, b = b, a
-  return a, b, h
+  ok = (a > E_RANGE[0]) & (a < E_RANGE[1]) & (b > N_RANGE[0]) & (b < N_RANGE[1])
+  if ok.sum() < 0.9 * len(a):  # 不是 E N H 格網（例如圖幅說明檔）
+    return None
+  return a[ok], b[ok], h[ok]
+
+
+SKIP_EXT = (".hdr", ".xml", ".csv", ".prj", ".pdf", ".doc", ".docx", ".txt.xml", ".aux", ".ovr")
+# TWD97 TM2（121 / 119 分帶）合理範圍
+E_RANGE, N_RANGE = (50_000.0, 450_000.0), (2_350_000.0, 2_920_000.0)
+MAX_CELLS = 25_000_000
 
 
 def read_grid(name: str, blob: bytes):
   """回傳 (E, N, H) 陣列；不認得的格式回傳 None"""
+  if name.lower().endswith(SKIP_EXT):
+    return None
   try:
     text = blob.decode("utf-8")
   except UnicodeDecodeError:
@@ -157,13 +176,31 @@ def iter_dtm_files(paths):
 
 
 # ------------------------------------------------------------------ 取樣
-def sample(lat, lon, ground, files, transformers):
+# 各分帶圖幅換回經緯度後應落在的範圍（lat_min, lat_max, lon_min, lon_max）
+ZONE_BBOX = {119: [(23.10, 23.85, 119.25, 119.80),   # 澎湖
+                   (24.35, 24.55, 118.10, 118.50),   # 金門
+                   (25.90, 26.45, 119.85, 120.55)],  # 連江
+             121: [(21.85, 25.35, 119.95, 122.05),   # 本島
+                   (21.95, 22.15, 121.45, 121.65),   # 蘭嶼
+                   (22.60, 22.70, 121.45, 121.52),   # 綠島
+                   (25.60, 25.65, 122.05, 122.12)]}  # 彭佳嶼等
+
+
+def _in_zone(zone, la, lo):
+  return any(a <= la <= b and c <= lo <= d for a, b, c, d in ZONE_BBOX[zone])
+
+
+def sample(lat, lon, ground, files, transformers, inverse=None):
   """把每一份 DTM 檔（一個縣市 / 一幅）做成規則格網，對落在範圍內、還沒有高程的道路點做雙線性內插"""
+  proj = {}  # 分帶 → 所有道路點的 TM2（只算一次）
+  skipped = {"format": 0, "size": 0, "place": 0}
   for fname, src, blob in files:
     if "schema" in (src + fname).lower():
       continue
     g = read_grid(fname, blob)
     if g is None:
+      if not fname.lower().endswith(SKIP_EXT):
+        skipped["format"] += 1
       continue
     e, n, h = (np.asarray(x, dtype=np.float64) for x in g)
     ok = np.isfinite(h)
@@ -171,25 +208,33 @@ def sample(lat, lon, ground, files, transformers):
     if len(h) == 0:
       continue
     zone = 119 if any(k in src + fname for k in ZONE119) else 121
-    tf = transformers[zone]
     e0, n0 = e.min(), n.min()
     ix = np.rint((e - e0) / CELL).astype(np.int64)
     iy = np.rint((n - n0) / CELL).astype(np.int64)
+    if (iy.max() + 1) * (ix.max() + 1) > MAX_CELLS:
+      skipped["size"] += 1
+      log(f"  ::warning::{src}/{fname}：範圍太大（{ix.max() + 1}×{iy.max() + 1} 格），跳過")
+      continue
+    if inverse is not None:
+      la, lo = inverse[zone]((e0 + e.max()) / 2, (n0 + n.max()) / 2)
+      if not _in_zone(zone, la, lo):
+        skipped["place"] += 1
+        if skipped["place"] <= 5:
+          log(f"  ::warning::{src}/{fname}：圖幅中心換算後在 {la:.3f}, {lo:.3f}，不在 {zone} 分帶的縣市範圍，跳過")
+        continue
     grid = np.full((iy.max() + 1, ix.max() + 1), np.nan, dtype=np.float32)
     grid[iy, ix] = h
-    # 道路點 → TM2
-    todo = np.flatnonzero(ground == NO_GROUND)
-    if len(todo) == 0:
-      break
-    pe, pn = tf(lon[todo], lat[todo])
-    pe, pn = np.asarray(pe), np.asarray(pn)
+    if zone not in proj:
+      pe, pn = transformers[zone](lon, lat)
+      proj[zone] = (np.asarray(pe), np.asarray(pn))
+    pe, pn = proj[zone]
     fx = (pe - e0) / CELL
     fy = (pn - n0) / CELL
-    inside = (fx >= 0) & (fy >= 0) & (fx < grid.shape[1] - 1) & (fy < grid.shape[0] - 1)
+    inside = (fx >= 0) & (fy >= 0) & (fx < grid.shape[1] - 1) & (fy < grid.shape[0] - 1) & (ground == NO_GROUND)
     if not inside.any():
       continue
-    idx = todo[inside]
-    fx, fy = fx[inside], fy[inside]
+    idx = np.flatnonzero(inside)
+    fx, fy = fx[idx], fy[idx]
     x0, y0 = np.floor(fx).astype(np.int64), np.floor(fy).astype(np.int64)
     dx, dy = fx - x0, fy - y0
     z00, z10 = grid[y0, x0], grid[y0, x0 + 1]
@@ -197,7 +242,12 @@ def sample(lat, lon, ground, files, transformers):
     z = z00 * (1 - dx) * (1 - dy) + z10 * dx * (1 - dy) + z01 * (1 - dx) * dy + z11 * dx * dy
     good = np.isfinite(z)
     ground[idx[good]] = np.clip(np.rint(z[good] * 10), -32767, 32767).astype(np.int16)
-    log(f"  {src}/{fname}：{len(h)} 格點，填入 {int(good.sum())} 個道路點")
+    if good.any():
+      log(f"  {src}/{fname}：{len(h)} 格點，填入 {int(good.sum())} 個道路點")
+  if any(skipped.values()):
+    log(f"::warning::跳過的 DTM 檔：格式不認得 {skipped['format']}、範圍太大 {skipped['size']}、"
+        f"不在該分帶縣市範圍 {skipped['place']}")
+  return skipped
 
 
 def make_transformers():
@@ -206,6 +256,15 @@ def make_transformers():
   for zone, epsg in ((121, 3826), (119, 3825)):
     t = Transformer.from_crs("EPSG:4326", f"EPSG:{epsg}", always_xy=True)
     out[zone] = lambda lo, la, t=t: t.transform(lo, la)
+  return out
+
+
+def make_inverse():
+  from pyproj import Transformer
+  out = {}
+  for zone, epsg in ((121, 3826), (119, 3825)):
+    t = Transformer.from_crs(f"EPSG:{epsg}", "EPSG:4326", always_xy=True)
+    out[zone] = lambda e, n, t=t: tuple(reversed(t.transform(e, n)))  # → (lat, lon)
   return out
 
 
@@ -306,7 +365,7 @@ def main(argv=None) -> int:
   else:
     ap.error("需要 --dtm-dir 或 --download")
   log(f"道路點 {len(lat)}，DTM 檔 {len(paths)}")
-  sample(lat, lon, ground, iter_dtm_files(paths), make_transformers())
+  skipped = sample(lat, lon, ground, iter_dtm_files(paths), make_transformers(), make_inverse())
   known = int((ground != NO_GROUND).sum())
   out = a.out or os.path.join(os.path.dirname(os.path.abspath(a.roads)), "tw_roads_ground.bin.gz")
   raw = b"TWGH" + struct.pack("<HHI", 1, 0, len(lat)) + sha4 + ground.astype("<i2").tobytes()
@@ -320,7 +379,7 @@ def main(argv=None) -> int:
       json.dump({"file": os.path.basename(out), "size": len(blob), "sha256": hashlib.sha256(blob).hexdigest(),
                  "points": int(len(lat)), "known": known, "ratio": round(known / max(1, len(lat)), 4),
                  "roads_sha32": sha4.hex(), "dtm_files": len(paths), "dtm_names": sorted(os.path.basename(p) for p in paths),
-                 "source": "data.gov.tw 178729 (20 m DTM)"},
+                 "skipped": skipped, "source": "data.gov.tw 178729 (20 m DTM)"},
                 f, ensure_ascii=False, indent=2)
   return 0 if known > 0 else 1
 
