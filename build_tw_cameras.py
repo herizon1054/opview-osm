@@ -7,6 +7,8 @@
      資源網址換了也不會失效；解析用 npa_parse.py（方向、分向速限、區間測速、座標錯誤檢查）。
   2. OpenStreetMap highway=speed_camera（Overpass API，台澎金馬範圍），補官方沒有的點。
   3. 35 m 內已有警政署點位的 OSM 點不收（官方優先）。
+  4. Overpass 全部失敗時（2026-12-16 兩台都故障過）：--prev-cameras 給上一版 tw_cameras.json.gz，沿用裡面的 OSM 點，
+     不會發佈少了 OSM 點的版本；summary 的 osm_from 標 overpass / previous / none。
 
 輸出（--out 目錄）：
   tw_cameras.json.gz  {"schema":1,"generated_at","npa_source","npa_rows","npa_kept","npa_dropped","osm","cameras":[...]}
@@ -32,6 +34,7 @@ import math
 import os
 import re
 import sys
+import time
 import urllib.parse
 import urllib.request
 from typing import Any
@@ -40,7 +43,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from npa_parse import flag_anomalies, load_npa_csv  # noqa: E402
 
 NPA_DATASET_API = "https://data.gov.tw/api/v2/rest/dataset/7320"
-OVERPASS_URLS = ("https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter")
+OVERPASS_URLS = ("https://overpass-api.de/api/interpreter", "https://overpass.kumi.systems/api/interpreter",
+                 "https://overpass.private.coffee/api/interpreter")
+OVERPASS_ROUNDS = 2         # 每台都失敗就等一下再整輪重試
+OVERPASS_WAIT_S = 60
 TW_BBOX = (21.85, 118.10, 26.45, 122.10)  # 與 npa_parse.TW_BBOX 相同（lat_min, lon_min, lat_max, lon_max）
 UA = {"User-Agent": "opview-osm-cameras/1.0"}
 DEDUPE_M = 35.0
@@ -181,14 +187,24 @@ def osm_cameras() -> list[dict]:
   q = f'[out:json][timeout:90];node["highway"="speed_camera"]({s},{w},{n},{e});out body;'
   data = urllib.parse.urlencode({"data": q}).encode()
   last = None
-  for url in OVERPASS_URLS:
-    try:
-      payload = json.loads(http_get(url, 120, data).decode("utf-8"))
+  payload = None
+  for rnd in range(OVERPASS_ROUNDS):
+    if rnd:
+      log(f"Overpass 全部失敗，{OVERPASS_WAIT_S} 秒後重試")
+      time.sleep(OVERPASS_WAIT_S)
+    for url in OVERPASS_URLS:
+      try:
+        payload = json.loads(http_get(url, 120, data).decode("utf-8"))
+        if not isinstance(payload, dict) or "elements" not in payload:
+          raise ValueError("回應沒有 elements")
+        break
+      except Exception as ex:  # noqa: BLE001
+        log(f"::warning::Overpass {url} 失敗：{type(ex).__name__}: {ex}")
+        last = ex
+        payload = None
+    if payload is not None:
       break
-    except Exception as ex:  # noqa: BLE001
-      log(f"::warning::Overpass {url} 失敗：{type(ex).__name__}: {ex}")
-      last = ex
-  else:
+  if payload is None:
     raise RuntimeError(f"Overpass 全部失敗：{last}")
   out = []
   for el in payload.get("elements", []):
@@ -206,6 +222,18 @@ def osm_cameras() -> list[dict]:
       "road": tags.get("name", ""), "section_len_m": 0.0, "redlight": False, "freeway": False, "dest_text": "",
     })
   return out
+
+
+def previous_osm(path: str | None) -> list[dict]:
+  """上一版 tw_cameras.json.gz 裡 source=osm 的點（Overpass 抓不到時沿用）；讀不到 = []"""
+  if not path or not os.path.exists(path):
+    return []
+  try:
+    doc = json.loads(gzip.decompress(open(path, "rb").read()).decode("utf-8"))
+  except Exception as ex:  # noqa: BLE001
+    log(f"::warning::上一版 {path} 讀不到：{type(ex).__name__}: {ex}")
+    return []
+  return [c for c in doc.get("cameras", []) if c.get("source") == "osm"]
 
 
 def dedupe(primary: list[dict], secondary: list[dict]) -> list[dict]:
@@ -228,6 +256,7 @@ def main(argv=None) -> int:
   ap.add_argument("--out", default="out")
   ap.add_argument("--npa-csv", default=None, help="本機警政署 CSV（不給就從 data.gov.tw 7320 自動下載）")
   ap.add_argument("--no-osm", action="store_true", help="不抓 OSM 測速點")
+  ap.add_argument("--prev-cameras", default=None, help="上一版 tw_cameras.json.gz；Overpass 全部失敗時沿用它的 OSM 點")
   ap.add_argument("--min-npa", type=int, default=1000, help="警政署收錄點數少於這個就當失敗（避免壞資料蓋掉好的）")
   ap.add_argument("--probe", action="store_true", help="只檢查來源，不寫檔")
   a = ap.parse_args(argv)
@@ -261,11 +290,18 @@ def main(argv=None) -> int:
       f"兼闖紅燈 {stats['redlight']}、國道/快速道路 {stats['freeway']}、沒有速限 {stats['no_limit']}")
 
   osm: list[dict] = []
+  osm_from = "none"
   if not a.no_osm:
     try:
       osm = osm_cameras()
+      osm_from = "overpass"
     except Exception as e:  # noqa: BLE001
-      log(f"::warning::OSM 測速點抓不到（只用警政署）：{e}")
+      osm = previous_osm(a.prev_cameras)
+      if osm:
+        osm_from = "previous"
+        log(f"::warning::OSM 測速點抓不到（{e}）→ 沿用上一版的 {len(osm)} 個 OSM 點")
+      else:
+        log(f"::warning::OSM 測速點抓不到，上一版也沒有 OSM 點（只用警政署）：{e}")
   merged = dedupe(npa, osm)
   osm_added = len(merged) - len(npa)
   log(f"OSM {len(osm)} 個，35 m 內已有官方點的不收 → 加入 {osm_added} 個；合計 {len(merged)} 筆")
@@ -293,7 +329,7 @@ def main(argv=None) -> int:
     json.dump(geo, f, ensure_ascii=False, separators=(",", ":"))
   summary = {"file": "tw_cameras.json.gz", "size": len(blob), "sha256": hashlib.sha256(blob).hexdigest(),
              "content_sha256": content_sha, "generated_at": now, "cameras": len(merged), "npa_rows": n_rows,
-             "npa_kept": n_kept, "npa_dropped": n_drop, "osm": osm_added, **stats}
+             "npa_kept": n_kept, "npa_dropped": n_drop, "osm": osm_added, "osm_from": osm_from, **stats}
   with open(os.path.join(a.out, "tw_cameras_summary.json"), "w", encoding="utf-8") as f:
     json.dump(summary, f, ensure_ascii=False, indent=2)
   log(f"完成：{gz_path}（{len(blob) / 1e3:.0f} KB）")

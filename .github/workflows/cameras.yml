@@ -51,10 +51,19 @@ jobs:
         if: ${{ inputs.probe }}
         run: python build_tw_cameras.py --out out --probe
 
+      # Overpass 全部失敗時沿用上一版的 OSM 點（2026-12-16 兩台 Overpass 都故障過，發佈出缺 OSM 點的版本）
+      - name: 取上一版 tw_cameras.json.gz
+        if: ${{ !inputs.probe }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p prev
+          gh release download "$TAG" -p tw_cameras.json.gz -D prev 2>/dev/null && ls -la prev || echo "沒有上一版"
+
       - name: 產生 tw_cameras.json.gz
         if: ${{ !inputs.probe }}
         run: |
-          python build_tw_cameras.py --out out
+          python build_tw_cameras.py --out out --prev-cameras prev/tw_cameras.json.gz
           ls -la out
           cat out/tw_cameras_summary.json
 
@@ -79,7 +88,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           S=out/tw_cameras_summary.json
-          N=$(python -c "import json;s=json.load(open('$S'));print(f\"共 {s['cameras']} 筆（警政署 {s['npa_kept']} 個點位、OSM 補 {s['osm']} 個；座標錯誤不收 {s['npa_dropped']}）\")")
+          N=$(python -c "import json;s=json.load(open('$S'));src={'previous':'，Overpass 失敗沿用上一版'}.get(s.get('osm_from'),'');print(f\"共 {s['cameras']} 筆（警政署 {s['npa_kept']} 個點位、OSM 補 {s['osm']} 個{src}；座標錯誤不收 {s['npa_dropped']}）\")")
           D=$(python -c "import json;s=json.load(open('$S'));print(f\"區間 {s['section']}、雙向/未知方向 {s['bidir']}（只寫地名 {s['dest_text']}）、兼闖紅燈 {s['redlight']}、國道/快速道路 {s['freeway']}\")")
           cat > notes.md <<NOTES
           測速照相資料，每天自動更新（最後產生：$(date -u +%Y-%m-%dT%H:%MZ)）
