@@ -116,7 +116,10 @@ jobs:
           r = m.get('roads')
           if r is not None and (r['ways'] < 100000 or r['signals'] < 1000 or r['centers'] < 10000):
             sys.exit(f"道路資料不正常（{r}），不發佈")
-          print('OK', m['signals'], m['junctions'], r and (r['ways'], r['signals'], r['centers']))
+          x = m.get('extra')
+          if x and x['listed'] and x['added'] + x['in_osm'] < x['listed'] * 0.9:
+            sys.exit(f"補充號誌異常（{x}），不發佈")
+          print('OK', m['signals'], m['junctions'], x, r and (r['ways'], r['signals'], r['centers']))
           PY
 
       - name: 發佈 Release
@@ -129,11 +132,13 @@ jobs:
           JCT=$(python -c "import json;print(json.load(open('out/tw_signals.json'))['junctions'])")
           GROUND=$(python -c "import json;g=json.load(open('out/tw_signals.json')).get('ground');print(f\"地面高程（DTM 20 m）：{g['known']}/{g['points']} 個道路點（{g['ratio']*100:.1f}%）\" if g else '（本次沒有地面高程）')")
           ROADS=$(python -c "import json;r=json.load(open('out/tw_signals.json')).get('roads');print(f\"道路 {r['ways']} 條、道路上的號誌點 {r['signals']}、路口中心 {r['centers']} 個（有號誌 {r['signal_centers']}）\" if r else '（本次沒有道路資料）')")
+          EXTRA=$(python -c "import json;x=json.load(open('out/tw_signals.json')).get('extra');print(f\"政府資料補充號誌 {x['added']} 處（清單 {x['listed']}，其中 OSM 已有 {x['in_osm']}）：\" + '、'.join(f'{k} {v}' for k, v in x['sources'].items()) if x else '（本次沒有補充號誌）')")
           cat > notes.md <<NOTES
           OSM 資料日期：${OSM_DATE}（Geofabrik taiwan-latest）
           號誌 ${SIG} 個、沒有號誌標記的路口 ${JCT} 個
           ${ROADS}
           ${GROUND}
+          ${EXTRA}
 
           資料 © OpenStreetMap contributors，以 ODbL 1.0 授權（https://www.openstreetmap.org/copyright）。
           地面高程：內政部地政司 20 m 數值地形模型（政府資料開放平臺 178729），依政府資料開放授權條款使用。

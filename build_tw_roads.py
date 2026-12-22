@@ -108,7 +108,7 @@ def signal_point_kind(tags):
   return k | (F_FWD if d == 'forward' else F_BWD if d == 'backward' else 0)
 
 
-def build_roads(pbf, out_dir, osm_unix):
+def build_roads(pbf, out_dir, osm_unix, extras=()):
   import osmium
 
   # 1. 號誌節點（不需要座標）
@@ -229,6 +229,16 @@ def build_roads(pbf, out_dir, osm_unix):
   Ways().apply_file(pbf, locations=True, idx='sparse_mem_array')
   log(f'道路：{len(ways)} 條、{len(pts)} 點（{time.time() - t:.0f} 秒）')
 
+  # 3b. 2026-12-22：政府資料補充號誌 → 路口節點改標成路口號誌（extra_signals.py；國道、匝道、橋、隧道、高架不標）
+  extra_hit = 0
+  if extras:
+    from extra_signals import mark_points
+    extra_hit, miss = mark_points(ways, pts, extras, K_SIGNAL, K_JUNCTION, (CLASS_OF['motorway'], CLASS_OF['motorway_link']),
+                                  W_BRIDGE | W_TUNNEL)
+    log(f'道路：補充號誌標到 {extra_hit} / {len(extras)} 個路口')
+    for e in miss[:20]:
+      log(f'  沒有平面路口節點，未標：{e[2]} {e[3]}（{e[0]:.6f}, {e[1]:.6f}）')
+
   # 4. 路口中心
   centers, links = make_centers(jpos, junction, pts)
   log(f'道路：路口節點 {len(jpos)} 個 → 路口中心 {len(centers)} 個（有號誌 {sum(1 for c in centers if c[3] & 1)}）、'
@@ -281,7 +291,7 @@ def build_roads(pbf, out_dir, osm_unix):
   n_rail = sum(1 for p in pts if p[2] & F_RAIL)
   log(f'道路：{path}（{len(data) / 1e6:.1f} MB，解壓 {len(raw) / 1e6:.1f} MB）、道路上的號誌點 {n_sig}、路口點 {n_jct}、平交道 {n_rail}')
   return {'file': 'tw_roads.bin.gz', 'format': VERSION, 'ways': len(ways), 'points': len(pts), 'signals': n_sig,
-          'junctions': n_jct, 'level_crossings': n_rail, 'centers': len(centers), 'signal_centers': sum(1 for c in centers if c[3] & 1), 'size': len(data), 'raw_size': len(raw), 'sha256': hashlib.sha256(data).hexdigest()}
+          'junctions': n_jct, 'level_crossings': n_rail, 'extra_signals': extra_hit, 'centers': len(centers), 'signal_centers': sum(1 for c in centers if c[3] & 1), 'size': len(data), 'raw_size': len(raw), 'sha256': hashlib.sha256(data).hexdigest()}
 
 
 def make_centers(jpos, arms_of, pts):

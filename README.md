@@ -13,6 +13,17 @@ opview「紅綠燈偵測」用的台灣號誌與路口資料（`tw_signals.bin`�
 
 App 讀的是固定網址 `https://github.com/<帳號>/<repo>/releases/latest/download/tw_signals.json`。
 
+## 政府資料補充號誌（2026-12-22）
+
+OSM 漏標、但縣市政府資料確定是三色號誌的路口，列在 `extra_signals.csv`，建置時自動併入 `tw_signals.bin` 和 `tw_roads.bin.gz`。檔案格式不變。
+
+- 60 m 內 OSM 已有號誌就略過，所以 OSM 之後補標了也不會重複。
+- 閃光號誌不收。國道、匝道、橋、隧道、高架上的節點不標。
+- 要拿掉某個來源，刪掉 `extra_signals.csv` 裡該 `source` 的列。整個不用時加 `--no-extra`。
+- 統計寫在 `tw_signals.json` 的 `extra` 欄位。
+
+來源（政府資料開放授權條款第 1 版）：臺中市號誌圖資、彰化縣路口號誌經緯度、臺北市路口時制號誌、臺南市號誌圖資／4G 熱點／行人專用時相、澎湖縣號誌。
+
 ## 第一次設定
 
 1. 在 GitHub 建一個 **公開** repo，例如 `opview-osm`，把這個資料夾的內容推上去。私有 repo 的 Release App 下載不到。
@@ -32,5 +43,5 @@ App 讀的是固定網址 `https://github.com/<帳號>/<repo>/releases/latest/do
 
 ## 授權
 
-- **資料**：`tw_signals.bin` / `.json` / `.geojson` / `tw_roads.bin.gz` 由 OpenStreetMap 資料產生，屬於衍生資料庫，以 [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/) 授權。© OpenStreetMap contributors，見 https://www.openstreetmap.org/copyright 。
+- **資料**：`tw_signals.bin` / `.json` / `.geojson` / `tw_roads.bin.gz` 由 OpenStreetMap 資料（併入上述政府開放資料）產生，屬於衍生資料庫，以 [Open Database License (ODbL) 1.0](https://opendatacommons.org/licenses/odbl/1-0/) 授權。© OpenStreetMap contributors，見 https://www.openstreetmap.org/copyright 。
 - **產生工具**：`build_tw_signals.py` 和 workflow 與 opview 同一位作者，授權同 opview。

@@ -307,6 +307,26 @@ def collect(pbf: str, junctions: bool = True):
   return out
 
 
+def add_extras(rows, path=None):
+  """2026-12-22：加入政府資料補充號誌（extra_signals.csv；說明見 extra_signals.py）→ (rows, 實際加入的補充點, 統計)"""
+  from extra_signals import EXTRA_CSV, Near, filter_extras, load_extras
+  extras = load_extras(path or EXTRA_CSV)
+  keep, n_osm, n_dup = filter_extras(extras, [(r[0], r[1]) for r in rows if r[2] in (0, 1)])
+  near = Near(JUNCTION_NEAR_SIGNAL_M + 5)
+  for e in keep:
+    near.add(e[0], e[1])
+  n0 = len(rows)
+  rows = [r for r in rows if r[2] != KIND_JUNCTION or next(near.find(r[0], r[1], JUNCTION_NEAR_SIGNAL_M), None) is None]
+  dropped = n0 - len(rows)
+  rows += [(e[0], e[1], 0, None) for e in keep]
+  rows.sort(key=lambda r: (r[0], r[1]))
+  by = {}
+  for e in keep:
+    by[e[4]] = by.get(e[4], 0) + 1
+  log(f'補充號誌：{len(extras)} 筆 → 加入 {len(keep)}（OSM 已有 {n_osm}、重複 {n_dup}），取代無號誌路口 {dropped} 個')
+  return rows, keep, {'listed': len(extras), 'added': len(keep), 'in_osm': n_osm, 'duplicate': n_dup, 'sources': by}
+
+
 def write_bin(path: str, rows, osm_unix: int) -> None:
   """tw_signals.bin（little-endian）
   header 20 bytes：magic 'TWSG'、version u16 = 1、record_size u16 = 12、count u32、產生時間 u32、OSM 檔時間 u32
@@ -348,7 +368,8 @@ def pbf_time(pbf: str) -> int:
   return int(os.path.getmtime(pbf))
 
 
-def write_manifest(path: str, bin_path: str, rows, osm_unix: int, built_unix: int, roads: dict | None = None) -> dict:
+def write_manifest(path: str, bin_path: str, rows, osm_unix: int, built_unix: int, roads: dict | None = None,
+                   extra: dict | None = None) -> dict:
   """tw_signals.json：opview 自動更新用（App 端 lib/services/osm/osm_update.dart 驗證這些欄位）"""
   data = open(bin_path, 'rb').read()
   iso = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -367,6 +388,8 @@ def write_manifest(path: str, bin_path: str, rows, osm_unix: int, built_unix: in
   }
   if roads is not None:
     m['roads'] = roads   # 2026-12-08：tw_roads.bin.gz（build_tw_roads.py；opview OSM 號誌 → 動態實驗模式）
+  if extra is not None:
+    m['extra'] = extra   # 2026-12-22：政府資料補充號誌的統計（App 不讀）
   with open(path, 'w', encoding='utf-8') as f:
     json.dump(m, f, ensure_ascii=False, indent=2)
   return m
@@ -393,6 +416,7 @@ def main(argv=None) -> int:
   ap.add_argument('--force', action='store_true', help='強制重新下載 pbf')
   ap.add_argument('--no-junctions', action='store_true', help='只輸出號誌，不輸出沒有號誌標記的路口')
   ap.add_argument('--no-roads', action='store_true', help='不產生道路資料 tw_roads.bin.gz（動態實驗模式用）')
+  ap.add_argument('--no-extra', action='store_true', help='不加入政府資料補充號誌 extra_signals.csv')
   a = ap.parse_args(argv)
 
   os.makedirs(a.out, exist_ok=True)
@@ -409,6 +433,9 @@ def main(argv=None) -> int:
   if not rows:
     log('沒有找到任何號誌或路口，檢查 pbf 是否正確')
     return 1
+  extras, extra_info = [], None
+  if not a.no_extra:
+    rows, extras, extra_info = add_extras(rows)
   path = os.path.join(a.out, 'tw_signals.bin')
   write_bin(path, rows, osm_unix)
   back, built_unix, _ = read_bin(path)
@@ -416,8 +443,8 @@ def main(argv=None) -> int:
   roads = None
   if not a.no_roads:
     from build_tw_roads import build_roads
-    roads = build_roads(pbf, a.out, osm_unix)
-  write_manifest(os.path.join(a.out, 'tw_signals.json'), path, rows, osm_unix, built_unix, roads)
+    roads = build_roads(pbf, a.out, osm_unix, extras)
+  write_manifest(os.path.join(a.out, 'tw_signals.json'), path, rows, osm_unix, built_unix, roads, extra_info)
   write_preview(os.path.join(a.out, 'tw_signals'), back)
 
   n_sig = sum(1 for r in rows if r[2] == 0)
