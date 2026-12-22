@@ -52,17 +52,43 @@ jobs:
       - name: 安裝套件
         run: pip install osmium requests
 
-      # 2026-12-08：runner 沒有 IPv6 路由，連 Geofabrik 走 IPv6 會「Network is unreachable」→ curl -4 強制 IPv4、失敗重試
-      - name: 下載台灣圖資（Geofabrik）
+      # 2026-12-08：runner 沒有 IPv6 路由，連 Geofabrik 走 IPv6 會「Network is unreachable」→ curl -4 強制 IPv4
+      # 2026-12-22：有些 runner 連不上 Geofabrik（連線直接失敗，重試也沒用）→ 依序換來源：
+      #   1. Geofabrik  2. osm.kcwu.csie.org（台灣，o5m.zst，有 md5）  3. 本 repo 的 Release「pbf-source」（自己上傳 taiwan-latest.osm.pbf）
+      - name: 下載台灣圖資（Geofabrik，失敗換備援）
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p out
-          curl -4 -fL --retry 5 --retry-delay 30 --retry-all-errors --connect-timeout 30 \
-            -o out/taiwan-latest.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
-          ls -la out/taiwan-latest.osm.pbf
+          use() { echo "OSM_FILE=$1" >> "$GITHUB_ENV"; echo "OSM_SOURCE=$2" >> "$GITHUB_ENV"; echo "使用：$2"; ls -la "$1"; }
+          big() { [ -f "$1" ] && [ "$(stat -c %s "$1")" -gt "$2" ]; }
+          get() { curl -4 -fL -R --retry 2 --retry-delay 15 --retry-all-errors --connect-timeout 20 --speed-limit 20000 --speed-time 60 -o "$1" "$2"; }
+
+          U=https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
+          if get out/taiwan-latest.osm.pbf "$U" && big out/taiwan-latest.osm.pbf 100000000; then
+            use out/taiwan-latest.osm.pbf "$U"; exit 0
+          fi
+          echo "::warning::Geofabrik 連不上，改用 osm.kcwu.csie.org"
+          rm -f out/taiwan-latest.osm.pbf
+
+          D=https://osm.kcwu.csie.org/download/tw-extract/recent
+          F=taiwan-latest.o5m.zst
+          if get "out/$F" "$D/$F" && get "out/$F.md5" "$D/$F.md5" && (cd out && md5sum -c "$F.md5") \
+             && zstd -d -q -f --rm "out/$F" -o out/taiwan-latest.o5m && big out/taiwan-latest.o5m 300000000; then
+            use out/taiwan-latest.o5m "$D/$F"; exit 0
+          fi
+          echo "::warning::osm.kcwu.csie.org 也失敗，改用 Release pbf-source"
+          rm -f out/taiwan-latest.o5m*
+
+          if gh release download pbf-source -p taiwan-latest.osm.pbf -D out --clobber && big out/taiwan-latest.osm.pbf 100000000; then
+            use out/taiwan-latest.osm.pbf "Release pbf-source"; exit 0
+          fi
+          echo "::error::三個來源都抓不到台灣圖資，請稍後重跑"
+          exit 1
 
       - name: 產生 tw_signals.bin
         run: |
-          python build_tw_signals.py --out out ${{ inputs.no_junctions && '--no-junctions' || '' }} ${{ inputs.no_roads && '--no-roads' || '' }}
+          python build_tw_signals.py --pbf "$OSM_FILE" --out out ${{ inputs.no_junctions && '--no-junctions' || '' }} ${{ inputs.no_roads && '--no-roads' || '' }}
           ls -la out
           cat out/tw_signals.json
 
@@ -114,7 +140,7 @@ jobs:
           if m['signals'] < 1000:
             sys.exit(f"號誌只有 {m['signals']} 個，不正常，不發佈")
           r = m.get('roads')
-          if r is not None and (r['ways'] < 100000 or r['signals'] < 1000 or r['centers'] < 10000):
+          if r is not None and (r['ways'] < 100000 or r['ways'] > 400000 or r['signals'] < 1000 or r['centers'] < 10000):
             sys.exit(f"道路資料不正常（{r}），不發佈")
           x = m.get('extra')
           if x and x['listed'] and x['added'] + x['in_osm'] < x['listed'] * 0.9:
@@ -134,7 +160,7 @@ jobs:
           ROADS=$(python -c "import json;r=json.load(open('out/tw_signals.json')).get('roads');print(f\"道路 {r['ways']} 條、道路上的號誌點 {r['signals']}、路口中心 {r['centers']} 個（有號誌 {r['signal_centers']}）\" if r else '（本次沒有道路資料）')")
           EXTRA=$(python -c "import json;x=json.load(open('out/tw_signals.json')).get('extra');print(f\"政府資料補充號誌 {x['added']} 處（清單 {x['listed']}，其中 OSM 已有 {x['in_osm']}）：\" + '、'.join(f'{k} {v}' for k, v in x['sources'].items()) if x else '（本次沒有補充號誌）')")
           cat > notes.md <<NOTES
-          OSM 資料日期：${OSM_DATE}（Geofabrik taiwan-latest）
+          OSM 資料日期：${OSM_DATE}（${OSM_SOURCE}）
           號誌 ${SIG} 個、沒有號誌標記的路口 ${JCT} 個
           ${ROADS}
           ${GROUND}

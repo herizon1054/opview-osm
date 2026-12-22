@@ -360,7 +360,8 @@ def pbf_time(pbf: str) -> int:
   """OSM 資料時間（unix）：pbf 檔頭的 osmosis_replication_timestamp（Geofabrik 有）；沒有就用檔案修改時間"""
   try:
     import osmium
-    ts = osmium.io.Reader(pbf, osmium.osm.osm_entity_bits.NOTHING).header().get('osmosis_replication_timestamp')
+    h = osmium.io.Reader(pbf, osmium.osm.osm_entity_bits.NOTHING).header()
+    ts = h.get('osmosis_replication_timestamp') or h.get('o5m_timestamp') or h.get('timestamp')   # 備援來源是 o5m
     if ts:
       return int(datetime.datetime.fromisoformat(ts.replace('Z', '+00:00')).timestamp())
   except Exception as e:  # noqa: BLE001
@@ -383,7 +384,7 @@ def write_manifest(path: str, bin_path: str, rows, osm_unix: int, built_unix: in
     'junctions': sum(1 for r in rows if r[2] == KIND_JUNCTION),
     'size': len(data),
     'sha256': hashlib.sha256(data).hexdigest(),
-    'source': PBF_URL,
+    'source': os.environ.get('OSM_SOURCE') or PBF_URL,
     'license': 'ODbL 1.0 — © OpenStreetMap contributors (https://www.openstreetmap.org/copyright)',
   }
   if roads is not None:
