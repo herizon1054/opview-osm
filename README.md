@@ -24,6 +24,16 @@ OSM 漏標、但縣市政府資料確定是三色號誌的路口，列在 `extra
 
 來源（政府資料開放授權條款第 1 版）：臺中市號誌圖資、彰化縣路口號誌經緯度、臺北市路口時制號誌、臺南市號誌圖資／4G 熱點／行人專用時相、澎湖縣號誌。
 
+## 中國大陸道路／路口資料（2026-12-28）
+
+固定的 Release `cn-roads`：31 個省級行政區各一個 `.opj`，加上清單 `roads.json`（大小、SHA-256、省界），全部約 1.49 GB。
+
+- **執行**：Actions →「build cn_roads」→「Run workflow」。只有手動，沒有排程。勾 `dry_run` 只產生並檢查，不發佈。
+- **產生工具**：`build_cn_roads.py`（格式見開頭說明）與 `cn_regions.json`。
+- **來源**：Overture Maps（道路與號誌來自 OpenStreetMap），ODbL 1.0，© OpenStreetMap contributors、Overture Maps Foundation。
+- **不影響台灣資料**：`cn-roads` 是 pre-release，不會變成 latest。
+- **移除**：刪掉 `cn-roads` 這個 Release 和同名標籤就好。
+
 ## 第一次設定
 
 1. 在 GitHub 建一個 **公開** repo，例如 `opview-osm`，把這個資料夾的內容推上去。私有 repo 的 Release App 下載不到。

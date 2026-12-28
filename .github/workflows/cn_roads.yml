@@ -1,0 +1,133 @@
+# opview 中國大陸道路／路口資料（2026-12-28）：產生 31 省的 .opj 與 roads.json，發佈到固定的 Release「cn-roads」
+#
+# 執行：Actions →「build cn_roads」→ Run workflow（只有手動，沒有排程）
+#   勾 dry_run：只產生並檢查，不發佈
+# 流程：build_cn_roads.py 從 Overture Maps（AWS 公開資料，不用帳號）讀道路 → 檢查 → 發佈 → 免登入重新檢查
+# App 讀固定網址：https://github.com/<這個 repo>/releases/download/cn-roads/roads.json
+# 「cn-roads」是 pre-release、不設成 latest，不影響號誌資料的 releases/latest/download/tw_signals.json
+name: build cn_roads
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Overture 版本（留空 = 最新一版）'
+        type: string
+        default: '2026-12-16.0'
+      dry_run:
+        description: '只產生並檢查，不發佈'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write   # 發佈 Release
+
+concurrency:
+  group: build-cn-roads
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      TAG: cn-roads
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: 安裝套件
+        run: pip install numpy==2.5.3 pyarrow==27.0.0 shapely==2.2.0 scipy==1.18.1
+
+      - name: 產生 31 省
+        env:
+          OVERTURE: ${{ inputs.release }}
+        run: |
+          df -h . | tail -1
+          args=()
+          [ -n "$OVERTURE" ] && args+=(--release "$OVERTURE")
+          python build_cn_roads.py build --out out --work work "${args[@]}"
+          rm -rf work
+
+      - name: 檢查（檔案不完整、筆數太少、少了省份就不發佈）
+        run: |
+          python build_cn_roads.py check out
+          python - <<'PY'
+          import json, sys
+          have = {e['id'] for e in json.load(open('out/roads.json', encoding='utf-8'))['maps']}
+          want = {e['id'] for e in json.load(open('cn_regions.json', encoding='utf-8'))}
+          if have != want:
+            sys.exit(f'省份不對：少 {sorted(want - have)}、多 {sorted(have - want)}')
+          PY
+          ls -la out
+
+      - name: 發佈到 Release「cn-roads」
+        if: ${{ !inputs.dry_run }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name > latest_before
+          echo "發佈前的 latest：$(cat latest_before)"
+          python - <<'PY'
+          import json
+          j = json.load(open('out/roads.json', encoding='utf-8'))
+          t, src = j['totals'], j['source']
+          gb = sum(e['size'] for e in j['maps']) / 1e9
+          open('title', 'w', encoding='utf-8').write(f'中國大陸路口資料 {src.split()[-1].split(".")[0]}')
+          open('notes.md', 'w', encoding='utf-8').write(f'''中國大陸 31 個省級行政區的道路與路口資料（不含香港、澳門、台灣），每省一個 .opj 檔，共 {gb:.2f} GB。
+
+          - 圖資：{src}（道路與號誌來自 OpenStreetMap），坐標為 WGS-84
+          - 道路 {t["ways"]:,} 條、路口中心 {t["centers"]:,} 個，其中圖資有標號誌的只有 {t["signal_centers"]:,} 個（{100 * t["signal_centers"] / t["centers"]:.1f}%，號誌很不完整）
+          - 固定標籤，不是 latest；台灣號誌資料由最新的 osm-* Release 提供
+
+          資料 © OpenStreetMap contributors、Overture Maps Foundation，以 [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/) 授權（https://www.openstreetmap.org/copyright 、https://docs.overturemaps.org/attribution/ ）。
+          這裡的檔案由上述資料轉換而成，同樣以 ODbL 1.0 提供。
+          ''')
+          PY
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --prerelease --latest=false --title "$(cat title)" --notes-file notes.md
+          fi
+          # roads.json 最後上傳：App 看到新清單時，各省的檔案都已經在了（檔名帶檢查碼，新舊不會互蓋）
+          gh release upload "$TAG" out/*.opj --clobber
+          gh release upload "$TAG" out/roads.json --clobber
+          gh release edit "$TAG" --draft=false --prerelease --latest=false --title "$(cat title)" --notes-file notes.md
+          # 清掉新清單沒有用到的舊檔
+          gh release view "$TAG" --json assets --jq '.assets[].name' | while read -r n; do
+            [ -f "out/$n" ] || gh release delete-asset "$TAG" "$n" --yes
+          done
+
+      - name: 發佈後檢查（免登入下載、大小、SHA-256、latest 沒變）
+        if: ${{ !inputs.dry_run }}
+        run: |
+          B="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o got.json "$B/roads.json"
+          cmp got.json out/roads.json
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > rel.json
+          python - <<'PY'
+          import json, sys
+          rel = json.load(open('rel.json', encoding='utf-8'))
+          have = {a['name']: (a['size'], a.get('digest')) for a in rel['assets']}
+          maps = json.load(open('got.json', encoding='utf-8'))['maps']
+          bad = [e['file'] for e in maps if have.get(e['file']) != (e['size'], 'sha256:' + e['sha256'])]
+          if bad or not rel['prerelease'] or rel['draft']:
+            sys.exit(f'不一致：{bad}、prerelease={rel["prerelease"]}、draft={rel["draft"]}')
+          print(f'OK，{len(maps)} 省的大小與 SHA-256 都和清單一致')
+          PY
+          F=$(python -c "import json;print(min(json.load(open('got.json'))['maps'],key=lambda e:e['size'])['file'])")
+          curl -fsSL --retry 5 --retry-all-errors "$B/$F" | cmp - "out/$F" && echo "免登入下載 OK：$F"
+          NOW=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          case "$NOW" in
+            osm-*) echo "latest：$NOW" ;;
+            *) echo "::error::latest 變成 $NOW，台灣號誌資料會抓不到，請把最新的 osm-* 設回 latest"; exit 1 ;;
+          esac
+          {
+            echo "### $(cat title) 已發佈"
+            echo "- latest：$NOW（發佈前 $(cat latest_before)）"
+            echo "- $B/roads.json"
+          } >> "$GITHUB_STEP_SUMMARY"
