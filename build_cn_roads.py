@@ -12,6 +12,7 @@ GitHub 上由 .github/workflows/cn_roads.yml 執行並發佈到固定的 Release
   build_cn_roads.py regions                     → 印出地區 id（cn_regions.json）
   build_cn_roads.py build [地區 id …] [--out out] [--work work] [--jobs 4]
                                              → out/<id>-<日期>-<檢查碼>.opj 與 out/roads.json（不給 id = 全部）
+  build_cn_roads.py latest                      → 印出 Overture 最新一版（排程用來判斷有沒有新版）
   build_cn_roads.py check out                   → 發佈前檢查（筆數、檢查碼、讀得回來）
   build_cn_roads.py bbox 西 南 東 北 --out x.opj → 只做一個範圍（測試、比對用）
 
@@ -740,13 +741,15 @@ def load_regions():
 
 def main():
   ap = argparse.ArgumentParser()
-  ap.add_argument('cmd', choices=['regions', 'build', 'check', 'bbox'])
+  ap.add_argument('cmd', choices=['regions', 'latest', 'build', 'check', 'bbox'])
   ap.add_argument('args', nargs='*')
   ap.add_argument('--out', default='out')
   ap.add_argument('--work', default='work')
   ap.add_argument('--jobs', type=int, default=os.cpu_count())
   ap.add_argument('--release', help='Overture 版本，例如 2026-12-16.0（不給 = 最新）')
   a = ap.parse_args()
+  if a.cmd == 'latest':
+    return print(latest_release(s3()))
   if a.cmd == 'check':
     return check(a.args[0] if a.args else a.out)
   if a.cmd == 'bbox':

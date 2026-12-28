@@ -1,6 +1,7 @@
 # opview 中國大陸道路／路口資料（2026-12-28）：產生 31 省的 .opj 與 roads.json，發佈到固定的 Release「cn-roads」
 #
-# 執行：Actions →「build cn_roads」→ Run workflow（只有手動，沒有排程）
+# 自動：每月 26 日（台灣時間）凌晨。Overture 大約每月第三個星期三出一版，有新版才產生並發佈，沒有就跳過
+# 手動：Actions →「build cn_roads」→ Run workflow（不管有沒有新版都會重做）
 #   勾 dry_run：只產生並檢查，不發佈
 # 流程：build_cn_roads.py 從 Overture Maps（AWS 公開資料，不用帳號）讀道路 → 檢查 → 發佈 → 免登入重新檢查
 # App 讀固定網址：https://github.com/<這個 repo>/releases/download/cn-roads/roads.json
@@ -8,12 +9,14 @@
 name: build cn_roads
 
 on:
+  schedule:
+    - cron: '43 19 25 * *'   # 每月 25 日 19:43 UTC（台灣 26 日 03:43）
   workflow_dispatch:
     inputs:
       release:
-        description: 'Overture 版本（留空 = 最新一版）'
+        description: 'Overture 版本，例如 2026-12-16.0（留空 = 最新一版）'
         type: string
-        default: '2026-12-16.0'
+        default: ''
       dry_run:
         description: '只產生並檢查，不發佈'
         type: boolean
@@ -47,7 +50,21 @@ jobs:
       - name: 安裝套件
         run: pip install numpy==2.5.3 pyarrow==27.0.0 shapely==2.2.0 scipy==1.18.1
 
+      # 排程才檢查：最新一版已經發佈過就不重做（重做檔名會變，手機會把一樣的資料再下載一次）
+      - name: 有沒有新版
+        id: new
+        if: ${{ github.event_name == 'schedule' }}
+        run: |
+          LATEST=$(python build_cn_roads.py latest)
+          HAVE=$(gh release download "$TAG" -p roads.json -O - 2>/dev/null | python -c "import json,sys;print(json.load(sys.stdin)['source'].split()[-1])" 2>/dev/null || true)
+          echo "最新 $LATEST；已發佈 ${HAVE:-（沒有）}"
+          if [ "$LATEST" = "$HAVE" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "沒有新版（$LATEST 已經發佈過），這次跳過" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: 產生 31 省
+        if: ${{ steps.new.outputs.skip != 'true' }}
         env:
           OVERTURE: ${{ inputs.release }}
         run: |
@@ -58,6 +75,7 @@ jobs:
           rm -rf work
 
       - name: 檢查（檔案不完整、筆數太少、少了省份就不發佈）
+        if: ${{ steps.new.outputs.skip != 'true' }}
         run: |
           python build_cn_roads.py check out
           python - <<'PY'
@@ -70,7 +88,7 @@ jobs:
           ls -la out
 
       - name: 發佈到 Release「cn-roads」
-        if: ${{ !inputs.dry_run }}
+        if: ${{ steps.new.outputs.skip != 'true' && !inputs.dry_run }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name > latest_before
           echo "發佈前的 latest：$(cat latest_before)"
@@ -103,7 +121,7 @@ jobs:
           done
 
       - name: 發佈後檢查（免登入下載、大小、SHA-256、latest 沒變）
-        if: ${{ !inputs.dry_run }}
+        if: ${{ steps.new.outputs.skip != 'true' && !inputs.dry_run }}
         run: |
           B="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
           curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o got.json "$B/roads.json"

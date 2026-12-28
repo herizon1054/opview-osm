@@ -28,7 +28,8 @@ OSM 漏標、但縣市政府資料確定是三色號誌的路口，列在 `extra
 
 固定的 Release `cn-roads`：31 個省級行政區各一個 `.opj`，加上清單 `roads.json`（大小、SHA-256、省界），全部約 1.49 GB。
 
-- **執行**：Actions →「build cn_roads」→「Run workflow」。只有手動，沒有排程。勾 `dry_run` 只產生並檢查，不發佈。
+- **自動更新**：每月 26 日（台灣時間）凌晨檢查，Overture 有新版才重做並發佈，沒有就跳過。
+- **手動執行**：Actions →「build cn_roads」→「Run workflow」。版本留空 = 最新一版。勾 `dry_run` 只產生並檢查，不發佈。
 - **產生工具**：`build_cn_roads.py`（格式見開頭說明）與 `cn_regions.json`。
 - **來源**：Overture Maps（道路與號誌來自 OpenStreetMap），ODbL 1.0，© OpenStreetMap contributors、Overture Maps Foundation。
 - **不影響台灣資料**：`cn-roads` 是 pre-release，不會變成 latest。
