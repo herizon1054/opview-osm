@@ -35,6 +35,16 @@ OSM 漏標、但縣市政府資料確定是三色號誌的路口，列在 `extra
 - **不影響台灣資料**：`cn-roads` 是 pre-release，不會變成 latest。
 - **移除**：刪掉 `cn-roads` 這個 Release 和同名標籤就好。
 
+## GPS 輔助資料（2026-12-29）
+
+固定的 Release `agps`：`agps.ubx`，目前有效的 GPS 衛星星曆，u-blox 格式（UBX-MGA-GPS-EPH），約 2.4 KB。給沒有向 comma 註冊的裝置縮短第一次定位的時間（openpilot `openpilot/system/ubloxd/agps.py` 會自動下載）。
+
+- **自動更新**：每小時兩次。星曆約 2 小時就過期，裝置只會用還有效的。
+- **來源**：BKG（IGS 資料中心）的合併廣播星曆，失敗時改用 NOAA CORS。都是公開資料，不用帳號。
+- **防呆**：有效衛星少於 24 顆就不發佈，保留上一版。
+- **停用**：在 Actions 頁面停用「build agps」。裝置拿不到時照常自己定位。
+- **產生工具**：`build_agps.py`，測試在 `tests/`。
+
 ## 第一次設定
 
 1. 在 GitHub 建一個 **公開** repo，例如 `opview-osm`，把這個資料夾的內容推上去。私有 repo 的 Release App 下載不到。

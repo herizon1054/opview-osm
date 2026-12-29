@@ -1,0 +1,52 @@
+# GPS 輔助資料（2026-12-29）：每小時把公開的 GPS 廣播星曆轉成 u-blox 格式，放在固定的 Release「agps」
+#
+# 給沒有向 comma 註冊的裝置用（comma 的輔助資料伺服器會拒絕它們），縮短第一次定位的時間。
+# 裝置讀固定網址：https://github.com/<這個 repo>/releases/download/agps/agps.ubx
+# 來源與格式見 build_agps.py。「agps」不設成 latest，不影響 releases/latest/download/tw_signals.json
+name: build agps
+
+on:
+  schedule:
+    - cron: '7,37 * * * *'   # GitHub 的排程常延遲或漏跑，一小時排兩次
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-agps
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TAG: agps
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 產生 agps.ubx（純標準函式庫）
+        run: |
+          python -m unittest discover tests
+          python build_agps.py --out out
+
+      - name: 發佈到 Release「agps」
+        run: |
+          cat > notes.md <<NOTES
+          GPS 輔助資料（u-blox UBX-MGA-GPS-EPH），每小時自動更新。給裝置自動下載用，不用手動安裝。
+          最後產生：$(date -u +%Y-%m-%dT%H:%MZ)，$(cat out/info.txt)
+          來源：IGS / BKG 合併廣播星曆（備援 NOAA CORS）。
+          NOTES
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "GPS 輔助資料（每小時更新）" --notes-file notes.md --latest=false
+          else
+            gh release edit "$TAG" --notes-file notes.md
+          fi
+          gh release upload "$TAG" out/agps.ubx --clobber
